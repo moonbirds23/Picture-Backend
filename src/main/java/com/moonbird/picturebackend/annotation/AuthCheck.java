@@ -9,7 +9,7 @@ import java.lang.annotation.Target;
 @Retention(RetentionPolicy.RUNTIME)
 public @interface AuthCheck {
     /**
-     * 必须具有某个角色
+     * 必须具有某个角色 - 权限
      */
     String mustRole() default "";
 
