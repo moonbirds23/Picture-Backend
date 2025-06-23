@@ -157,7 +157,7 @@ public class FileManager {
      * 通过URL进行上传文件
      * @param fileUrl 文件URL
      * @param uploadPathPrefix 上传路径
-     * @return
+     * @return jieguo
      */
     public UploadPictureResult uploadPictureByUrl(String fileUrl, String uploadPathPrefix) {
         // 1.校验图片
