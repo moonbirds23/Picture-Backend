@@ -53,7 +53,7 @@ public class FileManager {
     private CosClientConfig cosClientConfig;
     @Resource
     private CosManager cosManager;
-    @Autowired
+    @Resource
     private HttpServletResponse httpServletResponse;
 
     /**
