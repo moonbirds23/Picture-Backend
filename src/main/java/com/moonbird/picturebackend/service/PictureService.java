@@ -1,0 +1,91 @@
+package com.moonbird.picturebackend.service;
+
+import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.moonbird.picturebackend.model.dto.picture.PictureQueryRequest;
+import com.moonbird.picturebackend.model.dto.picture.PictureReviewRequest;
+import com.moonbird.picturebackend.model.dto.picture.PictureUploadRequest;
+import com.moonbird.picturebackend.model.entity.Picture;
+import com.baomidou.mybatisplus.extension.service.IService;
+import com.moonbird.picturebackend.model.entity.User;
+import com.moonbird.picturebackend.model.vo.PictureVO;
+import org.springframework.web.multipart.MultipartFile;
+
+import javax.servlet.http.HttpServletRequest;
+
+/**
+ * @author 17153
+ * @description 针对表【picture(图片)】的数据库操作Service
+ * @createDate 2025-05-26 16:11:50
+ */
+public interface PictureService extends IService<Picture> {
+    /**
+     * 上传图片
+     * 1.新增图片
+     * 2.更新图片
+     *
+     * @param multipartFile        文件
+     * @param pictureUploadRequest 图片上传请求
+     * @param loginUser            登录用户
+     * @return
+     */
+    PictureVO uploadPicture(MultipartFile multipartFile,
+                            PictureUploadRequest pictureUploadRequest,
+                            User loginUser);
+
+    /**
+     * 构造 QueryRequest 对象,将查询体封装为条件查询的 QueryWrapper<Picture> 格式
+     *
+     * @param pictureQueryRequest 查询对象
+     * @return 条件查询对象
+     */
+    public QueryWrapper<Picture> getQueryWrapper(PictureQueryRequest pictureQueryRequest);
+
+    /**
+     * picture 信息 转化 pictureVO
+     * 单条
+     *
+     * @param picture            图片信息
+     * @param httpServletRequest
+     * @return
+     */
+    public PictureVO getPictureVO(Picture picture, HttpServletRequest httpServletRequest);
+
+    /**
+     * picture 信息 转化 pictureVO
+     * 列表
+     * 用于分页查询
+     *
+     * @param picturePage        图片信息
+     * @param httpServletRequest
+     * @return
+     */
+    public Page<PictureVO> getPictureVOPage(Page<Picture> picturePage, HttpServletRequest httpServletRequest);
+
+    /**
+     * 图片校验
+     *
+     * @param picture 图片信息
+     */
+    public void validPicture(Picture picture);
+
+    /**
+     * 图片审核
+     *
+     * @param pictureReviewRequest 审核内容
+     * @param loginUser            审核人员
+     */
+    public void doPictureReview(PictureReviewRequest pictureReviewRequest, User loginUser);
+
+
+    /**
+     * 上传图片审核前数据填写
+     * 管理员：自动过审（审核人，审核信息，审核时间，审核状态）
+     * 用户：待审核（审核状态）
+     *
+     * @param picture   图片信息
+     * @param loginUser 上传用户信息
+     */
+    public void fileReviewParams(Picture picture, User loginUser);
+
+}
