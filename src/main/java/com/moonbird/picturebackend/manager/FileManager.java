@@ -45,6 +45,13 @@ import java.util.List;
  * 5，封装解析得到的图片信息
  * 6. 清理临时文件
  **/
+
+/**
+ * 文件服务
+ *
+ * @deprecated 已废弃，改为使用 upload 包的模板方法优化
+ */
+@Deprecated
 @Service
 @Slf4j
 public class FileManager {
@@ -256,7 +263,7 @@ public class FileManager {
                     final long TWO_MB = 2 * 1024 * 1024;
                     ThrowUtils.throwIf(contentLength > TWO_MB, ErrorCode.PARAMS_ERROR, "文件大小不能超过 2M");
                 } catch (NumberFormatException e) {
-                    throw new BusinessException(ErrorCode.PARAMS_ERROR, "文件大小格式错误")
+                    throw new BusinessException(ErrorCode.PARAMS_ERROR, "文件大小格式错误");
                 }
             }
         } finally {

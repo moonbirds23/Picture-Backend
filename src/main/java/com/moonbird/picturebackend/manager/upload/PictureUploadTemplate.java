@@ -1,0 +1,120 @@
+package com.moonbird.picturebackend.manager.upload;
+
+import cn.hutool.core.date.DateUtil;
+import cn.hutool.core.io.FileUtil;
+import cn.hutool.core.util.NumberUtil;
+import cn.hutool.core.util.RandomUtil;
+import com.moonbird.picturebackend.config.CosClientConfig;
+import com.moonbird.picturebackend.exception.BusinessException;
+import com.moonbird.picturebackend.exception.ErrorCode;
+import com.moonbird.picturebackend.manager.CosManager;
+import com.moonbird.picturebackend.model.dto.file.UploadPictureResult;
+import com.qcloud.cos.model.PutObjectResult;
+import com.qcloud.cos.model.ciModel.persistence.ImageInfo;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.web.multipart.MultipartFile;
+
+import javax.annotation.Resource;
+import java.io.File;
+import java.util.Date;
+
+@Slf4j
+public abstract class PictureUploadTemplate {
+
+    @Resource
+    private CosManager cosManager;
+
+    @Resource
+    private CosClientConfig cosClientConfig;
+
+    /**
+     * 模板方法 ：定义上传流程
+     */
+    public final UploadPictureResult uploadPicture(Object inputSource, String uploadPathPrefix) {
+        // todo 1.校验图片
+        validPicture(inputSource);
+
+        // 图片上传地址
+        // uuid 随机生成16位信息
+        String uuid = RandomUtil.randomString(16);
+        // todo 2.获取文件名称
+
+        String originFilename = getOriginFilename(inputSource);
+        // 将日期、uuid、文件名称拼接作为上传后的文件名称
+        String uploadFilename = String.format("%s_%s.%s", DateUtil.formatDate(new Date()), uuid,
+                FileUtil.getSuffix(originFilename));
+        // 将文件路径和该新文件名称进行凭借获得该文件的绝对路径地址
+        String uploadPath = String.format("/%s/%s", uploadPathPrefix, uploadFilename);
+        // 先定义临时空文件
+        File file = null;
+        try {
+            // 创建临时文件
+            file = File.createTempFile(uploadPath, null);
+            //todo 3.将该文件替换临时文件
+            processFile(inputSource, file);
+
+            // 传入路径地址和文件图片：上传图片
+            // 并且分析图片的详细信息
+            PutObjectResult putObjectResult = cosManager.putPictureObject(uploadPath, file);
+            // 获取图片基本信息工具 imageInfo
+            ImageInfo imageInfo = putObjectResult.getCiUploadResult().getOriginalInfo().getImageInfo();
+
+            return bulidresult(imageInfo, originFilename, file, uploadPath);
+        } catch (Exception e) {
+            log.error("图片上传到对象存储失败", e);
+            throw new BusinessException(ErrorCode.SYSTEM_ERROR, "上传失败");
+        } finally {
+            this.deleteTempFile(file);
+        }
+    }
+
+    /**
+     * 校验输入源
+     */
+    protected abstract void processFile(Object inputSource, File file) throws Exception;
+
+    /**
+     * 获取输入源的原始文件名
+     */
+    protected abstract String getOriginFilename(Object inputSource);
+
+    /**
+     * 处理输入源并且生成本地临时文件
+     */
+    protected abstract void validPicture(Object inputSource);
+
+    /**
+     * 封装返回结果
+     */
+    private UploadPictureResult bulidresult(ImageInfo imageInfo, String originFilename, File file, String uploadPath) {
+
+        UploadPictureResult uploadPictureResult = new UploadPictureResult();
+        int picWidth = imageInfo.getWidth();
+        int picHeight = imageInfo.getHeight();
+        double picScale = NumberUtil.round(picWidth * 1.0 / picHeight, 2).doubleValue();
+        // 设置图片基本信息
+        uploadPictureResult.setPicName(FileUtil.mainName(originFilename));
+        uploadPictureResult.setPicWidth(picWidth);
+        uploadPictureResult.setPicHeight(picHeight);
+        uploadPictureResult.setPicScale(picScale);
+        uploadPictureResult.setPicFormat(imageInfo.getFormat());
+        uploadPictureResult.setPicSize(FileUtil.size(file));
+        uploadPictureResult.setUrl(cosClientConfig.getHost() + "/" + uploadPath);
+        // 返回
+        return uploadPictureResult;
+    }
+
+    /**
+     * 删除临时文件
+     */
+    public void deleteTempFile(File file) {
+        if (file == null) {
+            return;
+        }
+        boolean deleteResult = file.delete();
+        if (!deleteResult) {
+            log.error("file delete error, filepath = {}", file.getAbsolutePath());
+        }
+    }
+
+}

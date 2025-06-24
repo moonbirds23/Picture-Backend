@@ -29,7 +29,7 @@ public interface PictureService extends IService<Picture> {
      * @param loginUser            登录用户
      * @return
      */
-    PictureVO uploadPicture(MultipartFile multipartFile,
+    PictureVO uploadPicture(Object inputSource,
                             PictureUploadRequest pictureUploadRequest,
                             User loginUser);
 

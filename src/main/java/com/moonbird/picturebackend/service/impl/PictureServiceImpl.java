@@ -10,6 +10,9 @@ import com.moonbird.picturebackend.exception.BusinessException;
 import com.moonbird.picturebackend.exception.ErrorCode;
 import com.moonbird.picturebackend.exception.ThrowUtils;
 import com.moonbird.picturebackend.manager.FileManager;
+import com.moonbird.picturebackend.manager.upload.FilePictureUpload;
+import com.moonbird.picturebackend.manager.upload.PictureUploadTemplate;
+import com.moonbird.picturebackend.manager.upload.UrlPictureUpload;
 import com.moonbird.picturebackend.model.dto.picture.PictureQueryRequest;
 import com.moonbird.picturebackend.model.dto.file.UploadPictureResult;
 import com.moonbird.picturebackend.model.dto.picture.PictureReviewRequest;
@@ -24,6 +27,7 @@ import com.moonbird.picturebackend.mapper.PictureMapper;
 import com.moonbird.picturebackend.service.UserService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -42,14 +46,26 @@ import java.util.stream.Collectors;
 public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         implements PictureService {
 
-    @Resource
-    private FileManager fileManager;
+//    @Resource
+//    private FileManager fileManager;
+
 
     @Resource
     private UserService userService;
 
+    @Resource
+    private FilePictureUpload filePictureUpload;
+
+    @Resource
+    private UrlPictureUpload urlPictureUpload;
+
+
     @Override
-    public PictureVO uploadPicture(MultipartFile multipartFile, PictureUploadRequest pictureUploadRequest, User loginUser) {
+    public PictureVO uploadPicture(Object inputSource, PictureUploadRequest pictureUploadRequest, User loginUser) {
+
+        if (inputSource == null) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "图片为空");
+        }
         ThrowUtils.throwIf(loginUser == null, ErrorCode.NO_AUTH_ERROR);
         // 用于判断是新增还是更新图片
         Long pictureId = null;
@@ -68,7 +84,12 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         // 上传图片，得到信息
         // 按照用户 id 划分目录
         String uploadPathPrefix = String.format("public/%s", loginUser.getId());
-        UploadPictureResult uploadPictureResult = fileManager.uploadPicture(multipartFile, uploadPathPrefix);
+        PictureUploadTemplate pictureUploadTemplate = filePictureUpload;
+        if (inputSource instanceof String) {
+            pictureUploadTemplate = urlPictureUpload;
+        }
+        UploadPictureResult uploadPictureResult = pictureUploadTemplate.uploadPicture(inputSource, uploadPathPrefix);
+
         // 设置要入库的图片信息
         Picture picture = new Picture();
         picture.setUrl(uploadPictureResult.getUrl());
@@ -244,6 +265,7 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
 
     /**
      * 填充审核的参数
+     *
      * @param picture   图片信息
      * @param loginUser 上传用户信息
      */
