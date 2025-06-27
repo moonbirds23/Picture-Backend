@@ -15,12 +15,11 @@ public class PictureUploadByBatchRequest implements Serializable {
 
 
     /**
-     * 爬取数量
+     * 抓取数量
      */
     private Integer count = 10;
 
 
     private static final long serialVersionUID = 1L;
-
 
 }

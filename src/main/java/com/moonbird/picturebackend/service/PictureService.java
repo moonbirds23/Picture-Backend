@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.moonbird.picturebackend.model.dto.picture.PictureQueryRequest;
 import com.moonbird.picturebackend.model.dto.picture.PictureReviewRequest;
+import com.moonbird.picturebackend.model.dto.picture.PictureUploadByBatchRequest;
 import com.moonbird.picturebackend.model.dto.picture.PictureUploadRequest;
 import com.moonbird.picturebackend.model.entity.Picture;
 import com.baomidou.mybatisplus.extension.service.IService;
@@ -24,7 +25,6 @@ public interface PictureService extends IService<Picture> {
      * 1.新增图片
      * 2.更新图片
      *
-     * @param multipartFile        文件
      * @param pictureUploadRequest 图片上传请求
      * @param loginUser            登录用户
      * @return
@@ -88,4 +88,10 @@ public interface PictureService extends IService<Picture> {
      */
     public void fileReviewParams(Picture picture, User loginUser);
 
+
+    /**
+     * 批量图片抓取
+     *
+     */
+    public Integer uploadPictureByBatch(PictureUploadByBatchRequest pictureUploadByBatchRequest, User loginUser);
 }

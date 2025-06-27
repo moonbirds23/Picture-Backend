@@ -16,6 +16,7 @@ import com.moonbird.picturebackend.manager.upload.UrlPictureUpload;
 import com.moonbird.picturebackend.model.dto.picture.PictureQueryRequest;
 import com.moonbird.picturebackend.model.dto.file.UploadPictureResult;
 import com.moonbird.picturebackend.model.dto.picture.PictureReviewRequest;
+import com.moonbird.picturebackend.model.dto.picture.PictureUploadByBatchRequest;
 import com.moonbird.picturebackend.model.dto.picture.PictureUploadRequest;
 import com.moonbird.picturebackend.model.entity.Picture;
 import com.moonbird.picturebackend.model.entity.User;
@@ -26,6 +27,10 @@ import com.moonbird.picturebackend.service.PictureService;
 import com.moonbird.picturebackend.mapper.PictureMapper;
 import com.moonbird.picturebackend.service.UserService;
 import lombok.extern.slf4j.Slf4j;
+import org.jsoup.Jsoup;
+import org.jsoup.nodes.Document;
+import org.jsoup.nodes.Element;
+import org.jsoup.select.Elements;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
@@ -33,6 +38,7 @@ import org.springframework.web.multipart.MultipartFile;
 
 import javax.annotation.Resource;
 import javax.servlet.http.HttpServletRequest;
+import java.io.IOException;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -282,6 +288,56 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
             // 用户设置为待审核
             picture.setReviewStatus(PictureReviewStatusEnum.REVIEWING.getValue());
         }
+    }
+
+    @Override
+    public Integer uploadPictureByBatch(PictureUploadByBatchRequest pictureUploadByBatchRequest, User loginUser) {
+        // todo:学习了解HTML的格式，以及Jsoup的相关接口作用：如何对HTML格式的文件进行切片获取信息等操作
+        String searchText = pictureUploadByBatchRequest.getSearchText();
+        // 格式化数据
+        Integer count = pictureUploadByBatchRequest.getCount();
+        ThrowUtils.throwIf(count > 30, ErrorCode.PARAMS_ERROR, "最多抓取30条图片");
+        // 要抓取的地址
+        String fetchUrl = String.format("https://cn.bing.com/images/async?q=%s&mmasync=1", searchText);
+        Document document;
+        try {
+            document = Jsoup.connect(fetchUrl).get();
+        } catch (IOException e) {
+            log.info("获取页面失败", e);
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "获取页面失败");
+        }
+        Element div = document.getElementsByClass("dgControl").first();
+        if (ObjUtil.isNull(div)) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "获取元素失败");
+        }
+        Elements imgElementList = div.select("img.mimg");
+        int uploadCount = 0;
+        for (Element imgElement : imgElementList) {
+            String fileUrl = imgElement.attr("src");
+            if (StrUtil.isNotBlank(fileUrl)) {
+                log.info("当前链接为空，已跳过：{}", fileUrl);
+                continue;
+            }
+            //处理图片上传地址，防止出现转义问题
+            int questionMarkIndex = fileUrl.indexOf("?");
+            if (questionMarkIndex != -1) {
+                fileUrl = fileUrl.substring(0, questionMarkIndex);
+            }
+            // 上传图片
+            try {
+                PictureUploadRequest pictureUploadRequest = new PictureUploadRequest();
+                PictureVO pictureVO = this.uploadPicture(fileUrl, pictureUploadRequest, loginUser);
+                log.info("图片上传成功，id={}", pictureVO.getId());
+                uploadCount++;
+            } catch (Exception e) {
+                log.info("上传图片失败", e);
+                continue;
+            }
+            if (uploadCount >= count) {
+                break;
+            }
+        }
+        return uploadCount;
     }
 }
 

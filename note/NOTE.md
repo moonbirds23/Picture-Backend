@@ -86,7 +86,7 @@ mybatis-plus:
       logic-not-delete-value: 0
 ```
 
-2.Hutool  文档：[简介 | Hutool](https://doc.hutool.cn/pages/index/#%F0%9F%8D%8Amaven)
+2.Hutool 文档：[简介 | Hutool](https://doc.hutool.cn/pages/index/#%F0%9F%8D%8Amaven)
 
 添加依赖：
 
@@ -146,14 +146,14 @@ knife4j:
 com.moonbird.picturebackend.exception
 
 * ErrorCode
-  * 自定义常见异常
-  * 状态码与对应的报错信息
+    * 自定义常见异常
+    * 状态码与对应的报错信息
 * BusinessException
-  * 一般不会直接抛出内置的异常RuntimeException
-  * 自定义异常来定制化输出错误信息
+    * 一般不会直接抛出内置的异常RuntimeException
+    * 自定义异常来定制化输出错误信息
 * ThrowUtils
-  * 抛出异常工具
-  * 方便抛出异常，类似断言类，简化异常抛出时的代码
+    * 抛出异常工具
+    * 方便抛出异常，类似断言类，简化异常抛出时的代码
 
 ##### 2.响应包装类
 
@@ -164,11 +164,11 @@ com.moonbird.picturebackend.exception
 com.moonbird.picturebackend.common.BaseResponse
 
 * BaseResponse
-  * 全局响应封装类
-  * 返回响应码、响应数据、响应信息，其中数据类型并不清楚，需要用T来表示
+    * 全局响应封装类
+    * 返回响应码、响应数据、响应信息，其中数据类型并不清楚，需要用T来表示
 * ResultUtils
-  * 响应结果封装
-  * 简化调用，返回BaseResponse时不用在new新对象
+    * 响应结果封装
+    * 简化调用，返回BaseResponse时不用在new新对象
 
 ##### 3.全局异常处理器：
 
@@ -186,9 +186,9 @@ GlobalExceptionHandler
 com.moonbird.picturebackend.common
 
 * PageRequest
-  * 接收页号、页面大小、排序字段、排序顺序参数；
+    * 接收页号、页面大小、排序字段、排序顺序参数；
 * DeleteRequest
-  * 接收删除数据的id作为参数
+    * 接收删除数据的id作为参数
 
 ##### 5.全局跨域配置
 
@@ -206,8 +206,8 @@ com.moonbird.picturebackend.config.CorsConfig
 
 MyBatis-Plus 提供了非常丰富的 **基础 CRUD 操作**，多数通过继承 `IService<T>` 或 `ServiceImpl<T>` 实现，以下是其常用方法汇总：
 
-| 操作     | 封装方法                  | 示例                                  |
-| -------- | ------------------------- | ------------------------------------- |
+| 操作   | 封装方法                    | 示例                                  |
+|------|-------------------------|-------------------------------------|
 | 单条插入 | `save()`                | `userService.save(user)`            |
 | 批量插入 | `saveBatch()`           | `userService.saveBatch(list)`       |
 | 主键删除 | `removeById(id)`        | `userService.removeById(1L)`        |
@@ -562,8 +562,214 @@ Service层：
 * 上传图片功能
 * pictureQueryRequest
 
+## 6.27：
 
-## 待续：
+### HTML文件格式
+
+应用场景：从HMTL文件中截取文件URL，通过URL进行批量上传图片信息
+
+#### HTML文件操作举例：
+
+```
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Bing 图片搜索 - 猫</title>
+</head>
+<body>
+    <!-- 包含图片的 div 容器 -->
+    <div class="dgControl">
+        <img class="mimg" src="https://example.com/cat1.jpg?width=200" alt="猫1">
+        <img class="mimg" src="https://example.com/cat2.jpg?width=200" alt="猫2">
+        <img class="mimg" src="" alt="空图片">  <!-- src 为空，会被跳过 -->
+        <img class="mimg" src="https://example.com/cat3.jpg?width=200" alt="猫3">
+    </div>
+</body>
+</html>
+```
+
+1. 获取 HTML 文档:
+
+从https://cn.bing.com/images/async?q=猫中获取HTML文件document
+
+```
+   String fetchUrl = "https://cn.bing.com/images/async?q=猫";
+   Document document = Jsoup.connect(fetchUrl).get();
+```
+
+2. 查找 class="dgControl" 的 div
+
+查找 HTML 中 第一个 class="dgControl" 的 <div> 元素
+
+```
+Element div = document.getElementsByClass("dgControl").first();
+得到如下：
+<div class="dgControl">
+    <img class="mimg" src="https://example.com/cat1.jpg?width=200" alt="猫1">
+    <img class="mimg" src="https://example.com/cat2.jpg?width=200" alt="猫2">
+    <img class="mimg" src="" alt="空图片">
+    <img class="mimg" src="https://example.com/cat3.jpg?width=200" alt="猫3">
+</div>
+```
+
+3. 选择 div 下的所有 class="mimg" 的图片
+
+```
+Elements imgElementList = div.select("img.mimg");
+得到如下：
+<img class="mimg" src="https://example.com/cat1.jpg?width=200" alt="猫1">
+<img class="mimg" src="https://example.com/cat2.jpg?width=200" alt="猫2">
+<img class="mimg" src="" alt="空图片">
+<img class="mimg" src="https://example.com/cat3.jpg?width=200" alt="猫3">
+```
+
+4. 遍历图片并提取 src
+
+```
+for (Element imgElement : imgElementList) {
+    String fileUrl = imgElement.attr("src");
+    if (StrUtil.isBlank(fileUrl)) {
+        log.info("当前链接为空，已跳过: {}", fileUrl);
+        continue;
+    }
+    // 处理 URL（去掉 ? 后的参数）
+    int questionMarkIndex = fileUrl.indexOf("?");
+    if (questionMarkIndex > -1) {
+        fileUrl = fileUrl.substring(0, questionMarkIndex);
+    }
+    log.info("提取的图片地址: {}", fileUrl);
+}
+```
+
+执行过程：
+
+第一张图片：
+
+src="https://example.com/cat1.jpg?width=200"
+
+处理后：https://example.com/cat1.jpg
+
+输出：提取的图片地址: https://example.com/cat1.jpg
+
+第二张图片：
+
+src="https://example.com/cat2.jpg?width=200"
+
+处理后：https://example.com/cat2.jpg
+
+输出：提取的图片地址: https://example.com/cat2.jpg
+
+第三张图片：
+
+src=""（为空）
+
+输出：当前链接为空，已跳过:
+
+第四张图片：
+
+src="https://example.com/cat3.jpg?width=200"
+
+处理后：https://example.com/cat3.jpg
+
+输出：提取的图片地址: https://example.com/cat3.jpg
+
+5. 最终输出结果
+
+假设 count=2（最多上传 2 张图），代码的最终行为：
+
+成功上传 cat1.jpg 和 cat2.jpg。
+
+跳过空 src 的图片。
+
+因为 count=2，不会处理 cat3.jpg。
+
+方法返回 uploadCount=2。
+
+### Jsoup相关接口：
+
+1. 获取HTML文档、
+    1. 从URL中进行加载文档：
+   ```
+   Document doc = Jsoup.connect("https://example.com")
+    .timeout(5000)       // 设置超时（毫秒）
+    .userAgent("Mozilla") // 设置 User-Agent
+    .get();              // 发送 GET 请求
+   ```
+    2. 从字符串\文件中加载文档；
+   ```
+       // 从字符串解析
+    
+    String html = "<html><body>Hello</body></html>";
+    Document doc = Jsoup.parse(html);
+    
+    // 从文件解析
+    File file = new File("page.html");
+    Document doc = Jsoup.parse(file, "UTF-8");
+
+   ```
+
+2. 查找元素
+    1. 按选择器查找
+    ```
+   Elements links = doc.select("a");          // 所有 <a> 标签
+    Elements titles = doc.select(".title"); // class="title" 的元素
+    Elements ids = doc.select("#header"); // id="header" 的元素
+   ```  
+    2. 按属性查找
+     ```
+   Elements links = doc.select("a"); // 所有 <a> 标签
+   Elements titles = doc.select(".title"); // class="title" 的元素
+   Elements ids = doc.select("#header"); // id="header" 的元素
+   ```  
+    3. 按类名或标签名查找
+    ```
+    Elements divs = doc.getElementsByClass("content"); // class="content" 的元素
+    Elements ps = doc.getElementsByTag("p");           // 所有 <p> 标签
+    ```  
+    4. 获取单个元素
+     ```
+    Element firstLink = doc.select("a").first(); // 第一个 <a> 标签
+    Element lastDiv = doc.select("div").last();  // 最后一个 <div>
+    Element byId = doc.getElementById("main");   // 通过 id 获取
+    ```  
+3. 提取数据
+    1. 获取元素属性
+     ```
+    String src = img.attr("src");       // 获取属性值
+    String className = div.attr("class");
+    String absUrl = link.attr("abs:href"); // 获取绝对 URL（需 baseUri）
+    ```     
+    2. 获取元素文本/HTML
+    ```
+   String src = img.attr("src");       // 获取属性值
+   String className = div.attr("class");
+   String absUrl = link.attr("abs:href"); // 获取绝对 URL（需 baseUri）
+    ```     
+    3. 遍历元素
+    ```
+    for (Element link : links) {
+    System.out.println(link.attr("href"));
+    }
+    ```     
+4. 修改HTML文档
+    1. 设置属性/文本
+    ```
+    img.attr("src", "new-image.jpg");  // 修改属性
+    div.text("New Text");              // 修改文本（会转义 HTML）
+    div.html("<b>New HTML</b>");       // 修改内部 HTML
+    ```     
+    2. 添加/删除元素
+    ```
+    div.append("<p>New Paragraph</p>"); // 在末尾添加
+    div.prepend("<p>First</p>");       // 在开头添加
+    element.remove();                   // 删除元素
+    ```     
+5. 处理相对路径
+   ```
+    Document doc = Jsoup.connect("https://example.com").get();
+    Element link = doc.select("a").first();
+    String absUrl = link.attr("abs:href"); // 输出绝对 URL（如 https://example.com/page）
+    ```     
 
 ## BUG合集:
 
@@ -581,11 +787,13 @@ Service层：
 
 现象：
 
-在前后端交互中，后端返回的 `id` 是一个较长的 `Long` 类型整数，在文档工具（如 Swagger）中显示正常，但在前端页面（通常是浏览器）中查看数据时，`id` 的**后两位会变为 0**，即出现精度丢失的现象。
+在前后端交互中，后端返回的 `id` 是一个较长的 `Long` 类型整数，在文档工具（如 Swagger）中显示正常，但在前端页面（通常是浏览器）中查看数据时，
+`id` 的**后两位会变为 0**，即出现精度丢失的现象。
 
 原因：
 
-这是因为 JavaScript 的 `Number` 类型（即 IEEE 754 双精度浮点数）最大安全整数为 `2^53 - 1`（即9007199254740991）。当后端返回的 Long 类型 ID 超过这个值时，JavaScript 无法准确表示这些大整数，导致显示的 `id` 尾数发生截断或变形，进而影响数据的准确性和唯一性。
+这是因为 JavaScript 的 `Number` 类型（即 IEEE 754 双精度浮点数）最大安全整数为 `2^53 - 1`（即9007199254740991）。当后端返回的
+Long 类型 ID 超过这个值时，JavaScript 无法准确表示这些大整数，导致显示的 `id` 尾数发生截断或变形，进而影响数据的准确性和唯一性。
 
 解决：com.moonbird.picturebackend.config.JsonConfig
 
@@ -599,13 +807,13 @@ Service层：
 解决：使用Long类型对id进行定义
 包装类Long和基本类long的区别：
 
-| 特性                | `long`（基本类型）               | `Long`（包装类型）            |
-| ------------------- | ---------------------------------- | ------------------------------- |
-| 是否可以为 `null` | ❌ 不能为 `null`，默认值是 `0` | ✅ 可以为 `null`              |
-| 默认值              | `0`                              | `null`                        |
-| 是否为对象          | ❌ 不是对象                        | ✅ 是对象（`java.lang.Long`） |
-| 是否支持泛型        | ❌ 不支持（Java 泛型只支持对象）   | ✅ 支持（如 `List<Long>`）    |
-| 自动装箱/拆箱       | 不支持，需手动转为对象             | 自动支持（`long ↔ Long`）    |
+| 特性           | `long`（基本类型）          | `Long`（包装类型）            |
+|--------------|-----------------------|-------------------------|
+| 是否可以为 `null` | ❌ 不能为 `null`，默认值是 `0` | ✅ 可以为 `null`            |
+| 默认值          | `0`                   | `null`                  |
+| 是否为对象        | ❌ 不是对象                | ✅ 是对象（`java.lang.Long`） |
+| 是否支持泛型       | ❌ 不支持（Java 泛型只支持对象）   | ✅ 支持（如 `List<Long>`）    |
+| 自动装箱/拆箱      | 不支持，需手动转为对象           | 自动支持（`long ↔ Long`）     |
 
 ### 4.
 
