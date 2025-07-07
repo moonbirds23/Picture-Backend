@@ -10,7 +10,6 @@ import com.moonbird.picturebackend.model.entity.Picture;
 import com.baomidou.mybatisplus.extension.service.IService;
 import com.moonbird.picturebackend.model.entity.User;
 import com.moonbird.picturebackend.model.vo.PictureVO;
-import org.springframework.web.multipart.MultipartFile;
 
 import javax.servlet.http.HttpServletRequest;
 
@@ -89,9 +88,9 @@ public interface PictureService extends IService<Picture> {
     public void fileReviewParams(Picture picture, User loginUser);
 
 
-    /**
-     * 批量图片抓取
-     *
-     */
-    public Integer uploadPictureByBatch(PictureUploadByBatchRequest pictureUploadByBatchRequest, User loginUser);
+
+    Integer uploadPictureByBatch(PictureUploadByBatchRequest pictureUploadByBatchRequest, User loginUser);
+
+
+    public void clearPicture(Picture oldPicture);
 }

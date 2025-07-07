@@ -2,8 +2,18 @@ server:
   port: 8123                 # 服务端口改为 8123
   servlet:
     context-path: /api        # 所有接口路径以 /api 开头
-
+    session:
+      cookie:
+        max-age: 25920000
 spring:
+  ## 加载完毕该配置文件后，还会再次加载local配置文件，两者共同的会被替换，不同的会两者都生效
+  #  profiles:
+  #    active: local
+
+  session:
+    store-type: redis
+    timeout: 25920000
+
   application:
     name: moonBird23-picture-backend  # 应用名称（用于服务注册、监控等）
 
@@ -12,6 +22,14 @@ spring:
     url: jdbc:mysql://localhost:3306/picture_backend # 本地 MySQL 数据库
     username: root
     password: 1234
+
+  redis:
+    database: 0
+    host: localhost
+    port: 6379
+    connect-timeout: 5000
+
+
 
 knife4j:
   enable: true

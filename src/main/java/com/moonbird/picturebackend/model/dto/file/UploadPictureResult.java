@@ -40,4 +40,10 @@ public class UploadPictureResult {
      */
     private String picFormat;
 
+
+    /**
+     * 缩略图Url
+     */
+    private String thumbnailUrl;
+
 }

@@ -119,4 +119,8 @@ public class Picture {
      */
     private Date reviewTime;
 
+    /**
+     * 缩略图Url
+     */
+    private String thumbnailUrl;
 }

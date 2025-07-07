@@ -1,7 +1,11 @@
 package com.moonbird.picturebackend.controller;
 
+import cn.hutool.core.util.RandomUtil;
+import cn.hutool.json.JSON;
 import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.moonbird.picturebackend.annotation.AuthCheck;
 import com.moonbird.picturebackend.common.BaseResponse;
 import com.moonbird.picturebackend.common.DeleteRequest;
@@ -10,6 +14,7 @@ import com.moonbird.picturebackend.constant.UserConstant;
 import com.moonbird.picturebackend.exception.BusinessException;
 import com.moonbird.picturebackend.exception.ErrorCode;
 import com.moonbird.picturebackend.exception.ThrowUtils;
+import com.moonbird.picturebackend.manager.CosManager;
 import com.moonbird.picturebackend.model.dto.picture.*;
 import com.moonbird.picturebackend.model.entity.Picture;
 import com.moonbird.picturebackend.model.entity.User;
@@ -20,6 +25,10 @@ import com.moonbird.picturebackend.service.PictureService;
 import com.moonbird.picturebackend.service.UserService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
+import org.springframework.util.DigestUtils;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -28,6 +37,8 @@ import javax.servlet.http.HttpServletRequest;
 import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
+import java.util.Random;
+import java.util.concurrent.TimeUnit;
 
 /**
  * @author chenyongtian
@@ -42,6 +53,18 @@ public class PictureController {
     private PictureService pictureService;
     @Resource
     private UserService userService;
+    @Resource
+    private StringRedisTemplate stringRedisTemplate;
+
+    // 构造本地缓存
+    private final Cache<String, String> LOCAL_CACHE =
+            Caffeine.newBuilder().initialCapacity(1024)
+                    .maximumSize(10000L)
+                    // 缓存 5 分钟移除
+                    .expireAfterWrite(5L, TimeUnit.MINUTES)
+                    .build();
+    @Autowired
+    private CosManager cosManager;
 
     /**
      * 上传图片（可重新上传）
@@ -90,6 +113,8 @@ public class PictureController {
         //删除操作
         boolean result = pictureService.removeById(id);
         ThrowUtils.throwIf(result, ErrorCode.OPERATION_ERROR);
+        //清除图片
+        pictureService.clearPicture(picture);
         return ResultUtils.success(true);
 
     }
@@ -217,6 +242,54 @@ public class PictureController {
         return ResultUtils.success(pictureService.getPictureVOPage(picturePage, request));
     }
 
+    /**
+     * 分页获取图片列表（封装类）
+     */
+    @PostMapping("/list/page/vo/cache")
+    public BaseResponse<Page<PictureVO>> listPictureVOByPageWithCache(@RequestBody PictureQueryRequest pictureQueryRequest,
+                                                                      HttpServletRequest request) {
+        long current = pictureQueryRequest.getCurrent();
+        long size = pictureQueryRequest.getPageSize();
+        // 限制爬虫
+        ThrowUtils.throwIf(size > 20, ErrorCode.PARAMS_ERROR);
+        // 普通用户只能看到审核通过的数据(指定查询条件为审核通过 )
+        pictureQueryRequest.setReviewStatus(PictureReviewStatusEnum.PASS.getValue());
+        // 构建缓存
+        // 1.查询条件转为JSON格式
+        String queryCondition = JSONUtil.toJsonStr(pictureQueryRequest);
+        // 2.转为 Hash，固定长度
+        String hashKey = DigestUtils.md5DigestAsHex(queryCondition.getBytes());
+        // 3. 加上前缀
+        String cacheKey = hashKey + "picture:listPictureVOByPage";
+        // 查询本地存储
+        String cachedValue = LOCAL_CACHE.getIfPresent(cacheKey);
+        if (cachedValue != null) {
+            Page<PictureVO> cachedPage = JSONUtil.toBean(cachedValue, Page.class);
+            return ResultUtils.success(cachedPage);
+        }
+        // 本地存储不存在
+        // 查询Redis
+        ValueOperations<String, String> valueOps = stringRedisTemplate.opsForValue();
+        cachedValue = valueOps.get(cacheKey);
+        if (cachedValue != null) {
+            Page<PictureVO> cachedPage = JSONUtil.toBean(cachedValue, Page.class);
+            return ResultUtils.success(cachedPage);
+        }
+        // 查询数据库
+        Page<Picture> picturePage = pictureService.page(new Page<>(current, size),
+                pictureService.getQueryWrapper(pictureQueryRequest));
+        Page<PictureVO> pictureVOPage = pictureService.getPictureVOPage(picturePage, request);
+        String cacheValue = JSONUtil.toJsonStr(pictureVOPage);
+        // 存入本地
+        LOCAL_CACHE.put(cacheKey, cacheValue);
+        // 存入Reids
+        valueOps.set(cacheKey, cacheValue, 5, TimeUnit.MINUTES);
+        // 获取封装类
+        // 返回结果
+        return ResultUtils.success(pictureVOPage);
+    }
+
+
     @GetMapping("/tag_category")
     public BaseResponse<PictureTagCategory> listPictureTagCategory() {
         PictureTagCategory pictureTagCategory = new PictureTagCategory();
@@ -235,6 +308,21 @@ public class PictureController {
         User loginUser = userService.getLoginUser(request);
         pictureService.doPictureReview(pictureReviewRequest, loginUser);
         return ResultUtils.success(true);
+    }
+
+    /**
+     * 批量抓取
+     */
+    @PostMapping("/upload/batch")
+    @AuthCheck(mustRole = UserConstant.ADMIN_ROLE)
+    public BaseResponse<Integer> uploadPictureByBatch(
+            @RequestBody PictureUploadByBatchRequest pictureUploadByBatchRequest,
+            HttpServletRequest request
+    ) {
+        ThrowUtils.throwIf(pictureUploadByBatchRequest == null, ErrorCode.PARAMS_ERROR);
+        User loginUser = userService.getLoginUser(request);
+        int uploadCount = pictureService.uploadPictureByBatch(pictureUploadByBatchRequest, loginUser);
+        return ResultUtils.success(uploadCount);
     }
 
 

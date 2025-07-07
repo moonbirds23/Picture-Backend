@@ -92,6 +92,13 @@ public class PictureVO implements Serializable {
      */
     private UserVO user;
 
+
+    /**
+     * 缩略图Url
+     */
+    private String thumbnailUrl;
+
+
     private static final long serialVersionUID = 1L;
 
     /**

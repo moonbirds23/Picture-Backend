@@ -9,7 +9,7 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.moonbird.picturebackend.exception.BusinessException;
 import com.moonbird.picturebackend.exception.ErrorCode;
 import com.moonbird.picturebackend.exception.ThrowUtils;
-import com.moonbird.picturebackend.manager.FileManager;
+import com.moonbird.picturebackend.manager.CosManager;
 import com.moonbird.picturebackend.manager.upload.FilePictureUpload;
 import com.moonbird.picturebackend.manager.upload.PictureUploadTemplate;
 import com.moonbird.picturebackend.manager.upload.UrlPictureUpload;
@@ -33,8 +33,8 @@ import org.jsoup.nodes.Element;
 import org.jsoup.select.Elements;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
-import org.springframework.web.multipart.MultipartFile;
 
 import javax.annotation.Resource;
 import javax.servlet.http.HttpServletRequest;
@@ -64,6 +64,8 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
 
     @Resource
     private UrlPictureUpload urlPictureUpload;
+    @Autowired
+    private CosManager cosManager;
 
 
     @Override
@@ -99,7 +101,14 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         // 设置要入库的图片信息
         Picture picture = new Picture();
         picture.setUrl(uploadPictureResult.getUrl());
-        picture.setName(uploadPictureResult.getPicName());
+        picture.setThumbnailUrl(uploadPictureResult.getThumbnailUrl());
+        // 设置图片名称
+        String picName = uploadPictureResult.getPicName();
+        // 检查是否请求中含有名称
+        if (pictureUploadRequest != null && StrUtil.isNotBlank(pictureUploadRequest.getPicName())) {
+            picName = pictureUploadRequest.getPicName();
+        }
+        picture.setName(picName);
         picture.setPicSize(uploadPictureResult.getPicSize());
         picture.setPicWidth(uploadPictureResult.getPicWidth());
         picture.setPicHeight(uploadPictureResult.getPicHeight());
@@ -292,45 +301,52 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
 
     @Override
     public Integer uploadPictureByBatch(PictureUploadByBatchRequest pictureUploadByBatchRequest, User loginUser) {
-        // todo:学习了解HTML的格式，以及Jsoup的相关接口作用：如何对HTML格式的文件进行切片获取信息等操作
         String searchText = pictureUploadByBatchRequest.getSearchText();
-        // 格式化数据
+
+        String namePrefix = pictureUploadByBatchRequest.getNamePrefix();
+        if (StrUtil.isNotBlank(namePrefix)) {
+            namePrefix = pictureUploadByBatchRequest.getSearchText();
+        }
+        // 格式化数量
         Integer count = pictureUploadByBatchRequest.getCount();
-        ThrowUtils.throwIf(count > 30, ErrorCode.PARAMS_ERROR, "最多抓取30条图片");
+        ThrowUtils.throwIf(count > 30, ErrorCode.PARAMS_ERROR, "最多 30 条");
         // 要抓取的地址
         String fetchUrl = String.format("https://cn.bing.com/images/async?q=%s&mmasync=1", searchText);
         Document document;
         try {
             document = Jsoup.connect(fetchUrl).get();
         } catch (IOException e) {
-            log.info("获取页面失败", e);
-            throw new BusinessException(ErrorCode.PARAMS_ERROR, "获取页面失败");
+            log.error("获取页面失败", e);
+            throw new BusinessException(ErrorCode.OPERATION_ERROR, "获取页面失败");
         }
         Element div = document.getElementsByClass("dgControl").first();
         if (ObjUtil.isNull(div)) {
-            throw new BusinessException(ErrorCode.PARAMS_ERROR, "获取元素失败");
+            throw new BusinessException(ErrorCode.OPERATION_ERROR, "获取元素失败");
         }
         Elements imgElementList = div.select("img.mimg");
         int uploadCount = 0;
         for (Element imgElement : imgElementList) {
             String fileUrl = imgElement.attr("src");
-            if (StrUtil.isNotBlank(fileUrl)) {
-                log.info("当前链接为空，已跳过：{}", fileUrl);
+            if (StrUtil.isBlank(fileUrl)) {
+                log.info("当前链接为空，已跳过: {}", fileUrl);
                 continue;
             }
-            //处理图片上传地址，防止出现转义问题
+            // 处理图片上传地址，防止出现转义问题
             int questionMarkIndex = fileUrl.indexOf("?");
-            if (questionMarkIndex != -1) {
+            if (questionMarkIndex > -1) {
                 fileUrl = fileUrl.substring(0, questionMarkIndex);
             }
             // 上传图片
+            PictureUploadRequest pictureUploadRequest = new PictureUploadRequest();
+            if (StrUtil.isNotBlank(namePrefix)) {
+                pictureUploadRequest.setPicName(namePrefix);
+            }
             try {
-                PictureUploadRequest pictureUploadRequest = new PictureUploadRequest();
                 PictureVO pictureVO = this.uploadPicture(fileUrl, pictureUploadRequest, loginUser);
-                log.info("图片上传成功，id={}", pictureVO.getId());
+                log.info("图片上传成功, id = {}", pictureVO.getId());
                 uploadCount++;
             } catch (Exception e) {
-                log.info("上传图片失败", e);
+                log.error("图片上传失败", e);
                 continue;
             }
             if (uploadCount >= count) {
@@ -338,6 +354,31 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
             }
         }
         return uploadCount;
+    }
+
+    /**
+     * 清理图片
+     *
+     * @param oldPicture 旧图片
+     */
+    @Async
+    @Override
+    public void clearPicture(Picture oldPicture) {
+        // 判断该图片是否被多条记录使用
+        String pictureUrl = oldPicture.getUrl();
+        String ThumbnailUrl = oldPicture.getThumbnailUrl();
+        Long count = this.lambdaQuery()
+                .eq(Picture::getUrl, pictureUrl)
+                .count();
+        // 有不止一条记录用到了该图片，不进行删除
+        if (count > 1) {
+            return;
+        }
+        // 这里的Url不完全等于key,因为url包括了域名，实际上只需要提交key
+        cosManager.deleteObject(pictureUrl);
+        if (StrUtil.isNotBlank(ThumbnailUrl)) {
+            cosManager.deleteObject(ThumbnailUrl);
+        }
     }
 }
 

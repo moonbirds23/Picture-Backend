@@ -1,5 +1,6 @@
 package com.moonbird.picturebackend.manager;
 
+import cn.hutool.core.io.FileUtil;
 import com.moonbird.picturebackend.config.CosClientConfig;
 import com.qcloud.cos.COSClient;
 import com.qcloud.cos.model.COSObject;
@@ -11,12 +12,9 @@ import org.springframework.stereotype.Component;
 
 import javax.annotation.Resource;
 import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
 
-/**
- * @author chenyongtian
- * @Desc
- * @Date 2025/5/26 14:50
- **/
 
 @Component
 public class CosManager {
@@ -63,9 +61,38 @@ public class CosManager {
         PicOperations picOperations = new PicOperations();
         // 1.表示返回原图信息
         picOperations.setIsPicInfo(1);
-        // 构造处理参数
-        putObjectRequest.setPicOperations(picOperations);
+        // 定义规则列表
+        List<PicOperations.Rule> rules = new ArrayList<>();
 
+        // 定义规则1：压缩图片
+        String webpKey = FileUtil.mainName(key) + ".webp";
+        PicOperations.Rule compressRule = new PicOperations.Rule();
+        compressRule.setBucket(config.getBucket());
+        compressRule.setRule("imageMogr2/format/webp");
+        compressRule.setFileId(webpKey);
+        rules.add(compressRule);
+
+        // 定义规则2：缩略图片
+        PicOperations.Rule thumbnailRule = new PicOperations.Rule();
+        String thumbnailKey = FileUtil.mainName(key) + "thumbnail." + FileUtil.getSuffix(key);
+        thumbnailRule.setFileId(thumbnailKey);
+        thumbnailRule.setBucket(config.getBucket());
+        thumbnailRule.setRule(String.format("imageMogr2/thumbnail/%sx%s>", 128, 128));
+        rules.add(thumbnailRule);
+
+        // 构造处理参数
+        picOperations.setRules(rules);
+        putObjectRequest.setPicOperations(picOperations);
         return cosClient.putObject(putObjectRequest);
     }
+
+    /**
+     * 删除图片
+     *
+     * @param key
+     */
+    public void deleteObject(String key) {
+        cosClient.deleteObject(config.getBucket(), key);
+    }
+
 }

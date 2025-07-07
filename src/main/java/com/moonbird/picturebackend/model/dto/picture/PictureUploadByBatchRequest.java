@@ -20,6 +20,11 @@ public class PictureUploadByBatchRequest implements Serializable {
     private Integer count = 10;
 
 
+    /**
+     * 图片前缀拼接
+     */
+    private String namePrefix;
+
     private static final long serialVersionUID = 1L;
 
 }

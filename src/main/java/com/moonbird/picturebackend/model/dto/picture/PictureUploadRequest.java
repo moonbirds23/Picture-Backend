@@ -12,6 +12,11 @@ import java.io.Serializable;
 public class PictureUploadRequest implements Serializable {
     private Long id;
 
+    /**
+     * 图片名称
+     */
+    private String picName;
+
     private String fileUrl;
 
     private static final long serialVersionID = 1L;
