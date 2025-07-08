@@ -63,7 +63,7 @@ public class PictureController {
                     // 缓存 5 分钟移除
                     .expireAfterWrite(5L, TimeUnit.MINUTES)
                     .build();
-    @Autowired
+    @Resource
     private CosManager cosManager;
 
     /**

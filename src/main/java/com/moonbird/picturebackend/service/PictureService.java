@@ -88,7 +88,6 @@ public interface PictureService extends IService<Picture> {
     public void fileReviewParams(Picture picture, User loginUser);
 
 
-
     Integer uploadPictureByBatch(PictureUploadByBatchRequest pictureUploadByBatchRequest, User loginUser);
 
 
