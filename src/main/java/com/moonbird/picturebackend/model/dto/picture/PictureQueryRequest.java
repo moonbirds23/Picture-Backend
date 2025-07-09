@@ -12,9 +12,18 @@ import java.util.List;
 public class PictureQueryRequest extends PageRequest implements Serializable {
 
     /**
+     * 用于查询是否为私有空间
+     */
+    private boolean spaceIdIsNull;
+
+    /**
      * id
      */
     private Long id;
+    /**
+     * 空间 id
+     */
+    private Long spaceId;
 
     /**
      * 图片名称
@@ -86,5 +95,6 @@ public class PictureQueryRequest extends PageRequest implements Serializable {
      * 审核人 id
      */
     private Long reviewerId;
+
 
 }

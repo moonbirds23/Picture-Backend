@@ -14,40 +14,45 @@ import lombok.Getter;
 @Getter
 public enum SpaceLevelEnum {
 
-    // 对空间进行分类: 横向是该类中的属性 ，竖向是分类情况
     COMMON("普通版", 0, 100, 100L * 1024 * 1024),
-    PROFESSION("专业版", 1, 1000, 1000L * 1024 * 1024),
+    PROFESSIONAL("专业版", 1, 1000, 1000L * 1024 * 1024),
     FLAGSHIP("旗舰版", 2, 10000, 10000L * 1024 * 1024);
 
-    // 对空间中的属性进行引入
-    private String text;
-    private int value;
-    private long maxCount;
-    private long maxSize;
+    private final String text;
 
-    // 定义SpaceLevelEnum的属性
-    private SpaceLevelEnum(String text, int value, long maxCount, long maxSize) {
+    private final int value;
+
+    private final long maxCount;
+
+    private final long maxSize;
+
+
+    /**
+     * @param text     文本
+     * @param value    值
+     * @param maxSize  最大图片总大小
+     * @param maxCount 最大图片总数量
+     */
+    SpaceLevelEnum(String text, int value, long maxCount, long maxSize) {
         this.text = text;
         this.value = value;
         this.maxCount = maxCount;
         this.maxSize = maxSize;
     }
 
-
     /**
-     * 定义使用枚举类的方法：根据value的不同获取不同的分类
-     * SpaceLevelEnum.values()等价于上述的分类数组
-     * 所以spaceLevelEnum处于循环中，spaceLevelEnum.value就是每一个分类中的value
+     * 根据 value 获取枚举
      */
-    public static SpaceLevelEnum getEnumByValue(int value) {
-        if (ObjUtil.isEmpty(value)) return null;
-        {
-            for (SpaceLevelEnum spaceLevelEnum : SpaceLevelEnum.values()) {
-                if (spaceLevelEnum.value == value) {
-                    return spaceLevelEnum;
-                }
-            }
+    public static SpaceLevelEnum getEnumByValue(Integer value) {
+        if (ObjUtil.isEmpty(value)) {
             return null;
         }
+        for (SpaceLevelEnum spaceLevelEnum : SpaceLevelEnum.values()) {
+            if (spaceLevelEnum.value == value) {
+                return spaceLevelEnum;
+            }
+        }
+        return null;
     }
 }
+

@@ -2,10 +2,8 @@ package com.moonbird.picturebackend.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.moonbird.picturebackend.model.dto.picture.PictureQueryRequest;
-import com.moonbird.picturebackend.model.dto.picture.PictureReviewRequest;
-import com.moonbird.picturebackend.model.dto.picture.PictureUploadByBatchRequest;
-import com.moonbird.picturebackend.model.dto.picture.PictureUploadRequest;
+import com.moonbird.picturebackend.common.DeleteRequest;
+import com.moonbird.picturebackend.model.dto.picture.*;
 import com.moonbird.picturebackend.model.entity.Picture;
 import com.baomidou.mybatisplus.extension.service.IService;
 import com.moonbird.picturebackend.model.entity.User;
@@ -85,11 +83,29 @@ public interface PictureService extends IService<Picture> {
      * @param picture   图片信息
      * @param loginUser 上传用户信息
      */
-    public void fileReviewParams(Picture picture, User loginUser);
+    public void fillReviewParams(Picture picture, User loginUser);
 
 
     Integer uploadPictureByBatch(PictureUploadByBatchRequest pictureUploadByBatchRequest, User loginUser);
 
 
     public void clearPicture(Picture oldPicture);
+
+    /**
+     * 对图片的修改和删除权限校验
+     *
+     * @param user
+     * @param picture
+     */
+    public void checkPictureAuth(User user, Picture picture);
+
+    /**
+     * 删除图片
+     */
+    void deletePicture(long pictureId, User loginUser);
+
+    /**
+     * 编辑图片
+     */
+    void editPicture(PictureEditRequest pictureEditRequest, User loginUser);
 }

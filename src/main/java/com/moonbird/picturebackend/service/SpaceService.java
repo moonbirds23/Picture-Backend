@@ -57,6 +57,11 @@ public interface SpaceService extends IService<Space> {
 
     public void fillSpaceBySpaceLevel(Space space);
 
-
+    /***
+     * 增加空间
+     * @param spaceAddRequest
+     * @param loginUser
+     * @return
+     */
     long addSpace(SpaceAddRequest spaceAddRequest, User loginUser);
 }

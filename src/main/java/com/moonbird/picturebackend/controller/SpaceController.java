@@ -17,12 +17,10 @@ import com.moonbird.picturebackend.model.entity.User;
 import com.moonbird.picturebackend.model.vo.SpaceVO;
 import com.moonbird.picturebackend.service.SpaceService;
 import com.moonbird.picturebackend.service.UserService;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
 import org.springframework.util.DigestUtils;
-import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.RequestBody;
-import org.springframework.web.bind.annotation.RequestPart;
+import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
 import javax.annotation.Resource;
@@ -32,6 +30,10 @@ import java.util.Date;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 
+
+@RequestMapping("/space")
+@RestController
+@Slf4j
 public class SpaceController {
     @Resource
     private SpaceService spaceService;
@@ -40,6 +42,7 @@ public class SpaceController {
     @Resource
     private CosManager cosManager;
 
+    @PostMapping("/add")
     public BaseResponse<Long> addSpace(@RequestBody SpaceAddRequest spaceAddRequest, HttpServletRequest request) {
         ThrowUtils.throwIf(spaceAddRequest == null, ErrorCode.PARAMS_ERROR);
         User loginUser = userService.getLoginUser(request);
@@ -105,24 +108,24 @@ public class SpaceController {
         if (spaceEditRequest == null || spaceEditRequest.getId() <= 0) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR);
         }
-        // 在此处将实体类和 DTO 进行转换
-        Space space = new Space();
-        BeanUtils.copyProperties(spaceEditRequest, space);
-        // 设置编辑时间
-        space.setEditTime(new Date());
-        // 数据校验
-        spaceService.validSpace(space, false);
-        User loginUser = userService.getLoginUser(request);
         // 判断是否存在
         long id = spaceEditRequest.getId();
         Space oldSpace = spaceService.getById(id);
         ThrowUtils.throwIf(oldSpace == null, ErrorCode.NOT_FOUND_ERROR);
+        // 在此处将实体类和 DTO 进行转换
+        BeanUtils.copyProperties(spaceEditRequest, oldSpace);
+        // 设置编辑时间
+        oldSpace.setEditTime(new Date());
+        // 数据校验
+        spaceService.validSpace(oldSpace, false);
+        User loginUser = userService.getLoginUser(request);
+
         // 仅本人或管理员可编辑
         if (!oldSpace.getUserId().equals(loginUser.getId()) && !userService.isAdmin(loginUser)) {
             throw new BusinessException(ErrorCode.NO_AUTH_ERROR);
         }
         // 操作数据库
-        boolean result = spaceService.updateById(space);
+        boolean result = spaceService.updateById(oldSpace);
         ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
         return ResultUtils.success(true);
     }

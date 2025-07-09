@@ -123,4 +123,8 @@ public class Picture {
      * 缩略图Url
      */
     private String thumbnailUrl;
+    /**
+     * 空间 id
+     */
+    private Long spaceId;
 }

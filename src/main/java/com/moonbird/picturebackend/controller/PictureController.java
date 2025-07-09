@@ -16,14 +16,20 @@ import com.moonbird.picturebackend.exception.ErrorCode;
 import com.moonbird.picturebackend.exception.ThrowUtils;
 import com.moonbird.picturebackend.manager.CosManager;
 import com.moonbird.picturebackend.model.dto.picture.*;
+
+import com.moonbird.picturebackend.model.dto.space.SpaceLevel;
 import com.moonbird.picturebackend.model.entity.Picture;
+import com.moonbird.picturebackend.model.entity.Space;
 import com.moonbird.picturebackend.model.entity.User;
 import com.moonbird.picturebackend.model.enums.PictureReviewStatusEnum;
+import com.moonbird.picturebackend.model.enums.SpaceLevelEnum;
 import com.moonbird.picturebackend.model.vo.PictureTagCategory;
 import com.moonbird.picturebackend.model.vo.PictureVO;
 import com.moonbird.picturebackend.service.PictureService;
+import com.moonbird.picturebackend.service.SpaceService;
 import com.moonbird.picturebackend.service.UserService;
 import lombok.extern.slf4j.Slf4j;
+import net.bytebuddy.implementation.bytecode.Throw;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -39,6 +45,7 @@ import java.util.Date;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 
 /**
  * @author chenyongtian
@@ -65,6 +72,27 @@ public class PictureController {
                     .build();
     @Resource
     private CosManager cosManager;
+    @Autowired
+    private SpaceService spaceService;
+
+
+    /**
+     * 获取空间级别，便于展示
+     *
+     * @return
+     */
+    @GetMapping("/list/level")
+    public BaseResponse<List<SpaceLevel>> listSpaceLevel() {
+        List<SpaceLevel> spaceLevelList = Arrays.stream(SpaceLevelEnum.values()) // 获取所有枚举
+                .map(spaceLevelEnum -> new SpaceLevel(
+                        spaceLevelEnum.getValue(),
+                        spaceLevelEnum.getText(),
+                        spaceLevelEnum.getMaxCount(),
+                        spaceLevelEnum.getMaxSize()))
+                .collect(Collectors.toList());
+        return ResultUtils.success(spaceLevelList);
+    }
+
 
     /**
      * 上传图片（可重新上传）
@@ -97,24 +125,9 @@ public class PictureController {
     @PostMapping("/delete")
     public BaseResponse<Boolean> deletePicture(@RequestBody DeleteRequest deleteRequest,
                                                HttpServletRequest request) {
-        //检查该请求图片id是否存在或符合规范
-        if (deleteRequest == null || deleteRequest.getId() <= 0) {
-            throw new BusinessException(ErrorCode.PARAMS_ERROR);
-        }
-        // 获取删除图片id和图片信息
-        Long id = deleteRequest.getId();
-        Picture picture = pictureService.getById(id);
-        ThrowUtils.throwIf(picture == null, ErrorCode.NOT_FOUND_ERROR);
-        // 获取操作用户信息
+        Long pictureId = deleteRequest.getId();
         User loginUser = userService.getLoginUser(request);
-        //删除操作需要保证该图片属于该用户或者为管理员
-        ThrowUtils.throwIf(picture.getUserId().equals(loginUser.getId()) || !userService.isAdmin(loginUser),
-                ErrorCode.NO_AUTH_ERROR);
-        //删除操作
-        boolean result = pictureService.removeById(id);
-        ThrowUtils.throwIf(result, ErrorCode.OPERATION_ERROR);
-        //清除图片
-        pictureService.clearPicture(picture);
+        pictureService.deletePicture(pictureId, loginUser);
         return ResultUtils.success(true);
 
     }
@@ -141,7 +154,7 @@ public class PictureController {
         ThrowUtils.throwIf(oldPicture == null, ErrorCode.NOT_FOUND_ERROR);
         // 补充审核信息
         User loginUser = userService.getLoginUser(request);
-        pictureService.fileReviewParams(picture, loginUser);
+        pictureService.fillReviewParams(picture, loginUser);
         // 操作数据库
         boolean result = pictureService.updateById(picture);
         ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
@@ -156,29 +169,8 @@ public class PictureController {
         if (pictureEditRequest == null || pictureEditRequest.getId() <= 0) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR);
         }
-        // 在此处将实体类和 DTO 进行转换
-        Picture picture = new Picture();
-        BeanUtils.copyProperties(pictureEditRequest, picture);
-        // 注意将 list 转为 string
-        picture.setTags(JSONUtil.toJsonStr(pictureEditRequest.getTags()));
-        // 设置编辑时间
-        picture.setEditTime(new Date());
-        // 数据校验
-        pictureService.validPicture(picture);
         User loginUser = userService.getLoginUser(request);
-        // 判断是否存在
-        long id = pictureEditRequest.getId();
-        Picture oldPicture = pictureService.getById(id);
-        ThrowUtils.throwIf(oldPicture == null, ErrorCode.NOT_FOUND_ERROR);
-        // 仅本人或管理员可编辑
-        if (!oldPicture.getUserId().equals(loginUser.getId()) && !userService.isAdmin(loginUser)) {
-            throw new BusinessException(ErrorCode.NO_AUTH_ERROR);
-        }
-        // 补充审核参数
-        pictureService.fileReviewParams(picture, loginUser);
-        // 操作数据库
-        boolean result = pictureService.updateById(picture);
-        ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
+        pictureService.editPicture(pictureEditRequest, loginUser);
         return ResultUtils.success(true);
     }
 
@@ -205,6 +197,13 @@ public class PictureController {
         // 查询数据库
         Picture picture = pictureService.getById(id);
         ThrowUtils.throwIf(picture == null, ErrorCode.NOT_FOUND_ERROR);
+        // 对空间进行校验
+        Long spaceId = picture.getSpaceId();
+        if (spaceId != null) {
+            // 为私有空间
+            User loginUser = userService.getLoginUser(request);
+            pictureService.checkPictureAuth(loginUser, picture);
+        }
         // 获取封装类
         return ResultUtils.success(pictureService.getPictureVO(picture, request));
     }
@@ -233,8 +232,24 @@ public class PictureController {
         long size = pictureQueryRequest.getPageSize();
         // 限制爬虫
         ThrowUtils.throwIf(size > 20, ErrorCode.PARAMS_ERROR);
-        // 普通用户只能看到审核通过的数据(指定查询条件为审核通过 )
-        pictureQueryRequest.setReviewStatus(PictureReviewStatusEnum.PASS.getValue());
+
+        // 只能看到公共图库与自己的空间图片
+        // 查询：spaceId = null 但是不能作为查询条件，使用 SpaceIdIsNull == true 作为查询条件
+        Long spaceId = pictureQueryRequest.getSpaceId();
+        if (spaceId != null) {
+            // 私有图库
+            User loginUser = userService.getLoginUser(request);
+            Space space = spaceService.getById(spaceId);
+            ThrowUtils.throwIf(space == null, ErrorCode.NOT_FOUND_ERROR, "空间不存在");
+            if (!loginUser.getId().equals(space.getUserId())) {
+                throw new BusinessException(ErrorCode.NOT_FOUND_ERROR, "没有权限进行访问");
+            }
+        } else {
+            // 公共空间
+            pictureQueryRequest.setSpaceIdIsNull(true);
+            // 普通用户只能看到审核通过的数据(指定查询条件为审核通过 )
+            pictureQueryRequest.setReviewStatus(PictureReviewStatusEnum.PASS.getValue());
+        }
         // 查询数据库
         Page<Picture> picturePage = pictureService.page(new Page<>(current, size),
                 pictureService.getQueryWrapper(pictureQueryRequest));
@@ -245,6 +260,7 @@ public class PictureController {
     /**
      * 分页获取图片列表（封装类）
      */
+    @Deprecated
     @PostMapping("/list/page/vo/cache")
     public BaseResponse<Page<PictureVO>> listPictureVOByPageWithCache(@RequestBody PictureQueryRequest pictureQueryRequest,
                                                                       HttpServletRequest request) {

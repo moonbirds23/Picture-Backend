@@ -7,6 +7,7 @@
     <resultMap id="BaseResultMap" type="com.moonbird.picturebackend.model.entity.Picture">
         <id property="id" column="id"/>
         <result property="thumbnailUrl" column="thumbnailUrl"/>
+        <result property="spaceId" column="spaceId"/>
         <result property="url" column="url"/>
         <result property="name" column="name"/>
         <result property="introduction" column="introduction"/>
@@ -27,6 +28,7 @@
     <sql id="Base_Column_List">
         id,
         thumbnailUrl,
+        spaceId,
         url,
         name,
         introduction,

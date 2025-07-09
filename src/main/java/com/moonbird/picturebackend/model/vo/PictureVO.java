@@ -98,8 +98,13 @@ public class PictureVO implements Serializable {
      */
     private String thumbnailUrl;
 
+    /**
+     * 空间 id
+     */
+    private Long spaceId;
 
     private static final long serialVersionUID = 1L;
+
 
     /**
      * 封装类转对象

@@ -47,8 +47,6 @@ public class SpaceServiceImpl extends ServiceImpl<SpaceMapper, Space>
 
     @Resource
     private UserService userService;
-    @Autowired
-    private SpaceService spaceService;
     @Resource
     private TransactionTemplate transactionTemplate;
 
@@ -61,7 +59,7 @@ public class SpaceServiceImpl extends ServiceImpl<SpaceMapper, Space>
         // 新增空间校准
         ThrowUtils.throwIf(spaceLevel == null, ErrorCode.PARAMS_ERROR, "空间等级不能为空");
         ThrowUtils.throwIf(spaceName == null, ErrorCode.PARAMS_ERROR, "空间名称不能为空");
-        SpaceLevelEnum spaceLevelEnum = SpaceLevelEnum.valueOf(String.valueOf(spaceLevel));
+        SpaceLevelEnum spaceLevelEnum = SpaceLevelEnum.getEnumByValue(spaceLevel);
         if (!add) {
             // 更新空间
             if (StrUtil.isNotBlank(spaceName) && spaceName.length() > 20) {
@@ -143,7 +141,7 @@ public class SpaceServiceImpl extends ServiceImpl<SpaceMapper, Space>
      */
     @Override
     public void fillSpaceBySpaceLevel(Space space) {
-        SpaceLevelEnum spaceLevelEnum = SpaceLevelEnum.valueOf(String.valueOf(space.getSpaceLevel()));
+        SpaceLevelEnum spaceLevelEnum = SpaceLevelEnum.getEnumByValue(space.getSpaceLevel());
         if (spaceLevelEnum != null) {
             Long maxCount = space.getMaxCount();
             if (maxCount == null) {

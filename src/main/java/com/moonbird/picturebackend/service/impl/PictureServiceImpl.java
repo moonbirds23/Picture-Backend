@@ -3,9 +3,11 @@ package com.moonbird.picturebackend.service.impl;
 import cn.hutool.core.collection.CollUtil;
 import cn.hutool.core.util.ObjUtil;
 import cn.hutool.core.util.StrUtil;
+import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.moonbird.picturebackend.common.DeleteRequest;
 import com.moonbird.picturebackend.exception.BusinessException;
 import com.moonbird.picturebackend.exception.ErrorCode;
 import com.moonbird.picturebackend.exception.ThrowUtils;
@@ -13,20 +15,20 @@ import com.moonbird.picturebackend.manager.CosManager;
 import com.moonbird.picturebackend.manager.upload.FilePictureUpload;
 import com.moonbird.picturebackend.manager.upload.PictureUploadTemplate;
 import com.moonbird.picturebackend.manager.upload.UrlPictureUpload;
-import com.moonbird.picturebackend.model.dto.picture.PictureQueryRequest;
+import com.moonbird.picturebackend.model.dto.picture.*;
 import com.moonbird.picturebackend.model.dto.file.UploadPictureResult;
-import com.moonbird.picturebackend.model.dto.picture.PictureReviewRequest;
-import com.moonbird.picturebackend.model.dto.picture.PictureUploadByBatchRequest;
-import com.moonbird.picturebackend.model.dto.picture.PictureUploadRequest;
 import com.moonbird.picturebackend.model.entity.Picture;
+import com.moonbird.picturebackend.model.entity.Space;
 import com.moonbird.picturebackend.model.entity.User;
 import com.moonbird.picturebackend.model.enums.PictureReviewStatusEnum;
 import com.moonbird.picturebackend.model.vo.PictureVO;
 import com.moonbird.picturebackend.model.vo.UserVO;
 import com.moonbird.picturebackend.service.PictureService;
 import com.moonbird.picturebackend.mapper.PictureMapper;
+import com.moonbird.picturebackend.service.SpaceService;
 import com.moonbird.picturebackend.service.UserService;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.ibatis.transaction.Transaction;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
@@ -35,6 +37,7 @@ import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.annotation.Resource;
 import javax.servlet.http.HttpServletRequest;
@@ -64,17 +67,40 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
 
     @Resource
     private UrlPictureUpload urlPictureUpload;
-    @Autowired
+
+    @Resource
+    private SpaceService spaceService;
+
+    @Resource
     private CosManager cosManager;
+
+    @Resource
+    private TransactionTemplate transactionTemplate;
 
 
     @Override
     public PictureVO uploadPicture(Object inputSource, PictureUploadRequest pictureUploadRequest, User loginUser) {
-
         if (inputSource == null) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR, "图片为空");
         }
         ThrowUtils.throwIf(loginUser == null, ErrorCode.NO_AUTH_ERROR);
+        // 判断是否上传为私人空间，以及判断是否是空间拥有者上传
+        Long spaceId = pictureUploadRequest.getSpaceId();
+        if (spaceId != null) {
+            Space space = spaceService.getById(spaceId);
+            ThrowUtils.throwIf(space == null, ErrorCode.NO_AUTH_ERROR, "该空间不存在");
+            // 私人上传
+            if (!space.getUserId().equals(loginUser.getId())) {
+                throw new BusinessException(ErrorCode.NO_AUTH_ERROR, "不是空间拥有者，没有权限");
+            }
+            // 校验额度
+            if (space.getTotalCount() >= space.getMaxCount()) {
+                throw new BusinessException(ErrorCode.OPERATION_ERROR, "空间条数不足");
+            }
+            if (space.getTotalSize() >= space.getMaxSize()) {
+                throw new BusinessException(ErrorCode.OPERATION_ERROR, "空间大小不足");
+            }
+        }
         // 用于判断是新增还是更新图片
         Long pictureId = null;
         if (pictureUploadRequest != null) {
@@ -88,10 +114,28 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
             if (oldPicture.getUserId().equals(pictureId) && !userService.isAdmin(loginUser)) {
                 throw new BusinessException(ErrorCode.NO_AUTH_ERROR);
             }
+            // 更新图片：校验上传空间与图片空间是否一致
+            if (spaceId == null) {
+                // 没有上传spaceId,复用旧图
+                if (oldPicture.getSpaceId() != null) {
+                    spaceId = oldPicture.getSpaceId();
+                }
+            } else// 上传了spaceId
+            {
+                if (ObjUtil.notEqual(spaceId, oldPicture.getSpaceId())) {
+                    throw new BusinessException(ErrorCode.PARAMS_ERROR, "空间 id 不一致");
+                }
+            }
         }
         // 上传图片，得到信息
-        // 按照用户 id 划分目录
-        String uploadPathPrefix = String.format("public/%s", loginUser.getId());
+        // 按照用户 id 和 空间id 划分目录
+        String uploadPathPrefix = null;
+        if (spaceId != null) {
+            // 私人空间上传，上传地址添加spaceId
+            uploadPathPrefix = String.format("space/%s", spaceId);
+        } else {
+            uploadPathPrefix = String.format("picture/%s", loginUser.getId());
+        }
         PictureUploadTemplate pictureUploadTemplate = filePictureUpload;
         if (inputSource instanceof String) {
             pictureUploadTemplate = urlPictureUpload;
@@ -100,6 +144,8 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
 
         // 设置要入库的图片信息
         Picture picture = new Picture();
+        // 补充设置空间Id
+        picture.setSpaceId(spaceId);
         picture.setUrl(uploadPictureResult.getUrl());
         picture.setThumbnailUrl(uploadPictureResult.getThumbnailUrl());
         // 设置图片名称
@@ -116,15 +162,28 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         picture.setPicFormat(uploadPictureResult.getPicFormat());
         picture.setUserId(loginUser.getId());
         // 补充审核信息
-        this.fileReviewParams(picture, loginUser);
+        this.fillReviewParams(picture, loginUser);
         // 如果 pictureId 不为空，表示更新，否则是新增
         if (pictureId != null) {
             // 如果是更新，需要补充 id 和编辑时间
             picture.setId(pictureId);
             picture.setEditTime(new Date());
         }
-        boolean result = this.saveOrUpdate(picture);
-        ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "图片上传失败");
+        // 开启事务：操作两张表：picture和space
+        Long finalSpaceId = spaceId;
+        transactionTemplate.execute(status -> {
+            boolean result = this.saveOrUpdate(picture);
+            ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "图片上传失败");
+            if (finalSpaceId != null) {
+                boolean update = spaceService.lambdaUpdate()
+                        .eq(Space::getId, finalSpaceId)
+                        .setSql("totalSize = totalSize + " + picture.getPicSize())
+                        .setSql("totalCount = totalCount + 1")
+                        .update();
+                ThrowUtils.throwIf(!update, ErrorCode.OPERATION_ERROR, "额度更新失败");
+            }
+            return picture;
+        });
         return PictureVO.objToVo(picture);
     }
 
@@ -140,6 +199,9 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         String reviewMessage = pictureQueryRequest.getReviewMessage();
         Long reviewerId = pictureQueryRequest.getReviewerId();
         // 图片信息
+        Long spaceId = pictureQueryRequest.getSpaceId();
+        boolean spaceIdIsNull = pictureQueryRequest.isSpaceIdIsNull();
+
         Long id = pictureQueryRequest.getId();
         String name = pictureQueryRequest.getName();
         String introduction = pictureQueryRequest.getIntroduction();
@@ -168,6 +230,9 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         queryWrapper.like(StrUtil.isNotBlank(reviewMessage), "reviewMessage", reviewMessage);
         queryWrapper.eq(ObjUtil.isNotEmpty(reviewerId), "reviewerId", reviewerId);
         // 图片信息
+        queryWrapper.eq(ObjUtil.isNotEmpty(spaceId), "spaceId", spaceId);
+        queryWrapper.isNull(spaceIdIsNull, "spaceId");
+
         queryWrapper.eq(ObjUtil.isNotEmpty(id), "id", id);
         queryWrapper.eq(ObjUtil.isNotEmpty(userId), "userId", userId);
         queryWrapper.like(StrUtil.isNotBlank(name), "name", name);
@@ -203,10 +268,10 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         return pictureVO;
     }
 
-    /**
-     * 将 Page<Picture> 封装为 Page<PictureVO>
-     * 需要注意的是 Picture 中的 UserId 需要获取到 User 封装到PictureVO中
-     */
+/**
+ * 将 Page<Picture> 封装为 Page<PictureVO>
+ * 需要注意的是 Picture 中的 UserId 需要获取到 User 封装到PictureVO中
+ */
     /**
      * 分页获取图片封装
      */
@@ -285,7 +350,7 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
      * @param loginUser 上传用户信息
      */
     @Override
-    public void fileReviewParams(Picture picture, User loginUser) {
+    public void fillReviewParams(Picture picture, User loginUser) {
         //判断用户身份
         if (userService.isAdmin(loginUser)) {
             // 管理员自动过审
@@ -379,6 +444,83 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         if (StrUtil.isNotBlank(ThumbnailUrl)) {
             cosManager.deleteObject(ThumbnailUrl);
         }
+    }
+
+
+    @Override
+    public void checkPictureAuth(User user, Picture picture) {
+        Long userId = user.getId();
+        Long spaceId = picture.getSpaceId();
+        Space space = spaceService.getById(spaceId);
+        Long userSpaceId = space.getUserId();
+
+        if (spaceId == null) {
+            // 上传为公共空间
+            if (!Objects.equals(userSpaceId, userId) && !userService.isAdmin(user)) {
+                throw new BusinessException(ErrorCode.NO_AUTH_ERROR);
+            }
+        } else {
+            // 上传为私有空间
+            if (!Objects.equals(userSpaceId, userId)) {
+                throw new BusinessException(ErrorCode.NO_AUTH_ERROR);
+            }
+        }
+    }
+
+    @Override
+    public void deletePicture(long pictureId, User loginUser) {
+
+        ThrowUtils.throwIf(pictureId <= 0, ErrorCode.PARAMS_ERROR);
+        ThrowUtils.throwIf(loginUser == null, ErrorCode.NO_AUTH_ERROR);
+        // 判断是否存在
+        Picture oldPicture = this.getById(pictureId);
+        ThrowUtils.throwIf(oldPicture == null, ErrorCode.NOT_FOUND_ERROR);
+        // 校验权限
+        checkPictureAuth(loginUser, oldPicture);
+        // 开启事务
+        transactionTemplate.execute(status -> {
+            // 操作数据库
+            boolean result = this.removeById(pictureId);
+            ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
+            // 释放额度
+            Long spaceId = oldPicture.getSpaceId();
+            if (spaceId != null) {
+                boolean update = spaceService.lambdaUpdate()
+                        .eq(Space::getId, spaceId)
+                        .setSql("totalSize = totalSize - " + oldPicture.getPicSize())
+                        .setSql("totalCount = totalCount - 1")
+                        .update();
+                ThrowUtils.throwIf(!update, ErrorCode.OPERATION_ERROR, "额度更新失败");
+            }
+            return true;
+        });
+        // 异步清理文件
+        this.clearPicture(oldPicture);
+
+    }
+
+    @Override
+    public void editPicture(PictureEditRequest pictureEditRequest, User loginUser) {
+        // 在此处将实体类和 DTO 进行转换
+        Picture picture = new Picture();
+        BeanUtils.copyProperties(pictureEditRequest, picture);
+        // 注意将 list 转为 string
+        picture.setTags(JSONUtil.toJsonStr(pictureEditRequest.getTags()));
+        // 设置编辑时间
+        picture.setEditTime(new Date());
+        // 数据校验
+        this.validPicture(picture);
+        // 判断是否存在
+        long id = pictureEditRequest.getId();
+        Picture oldPicture = this.getById(id);
+        ThrowUtils.throwIf(oldPicture == null, ErrorCode.NOT_FOUND_ERROR);
+        // 校验权限
+        checkPictureAuth(loginUser, oldPicture);
+        // 补充审核参数
+        this.fillReviewParams(picture, loginUser);
+        // 操作数据库
+        boolean result = this.updateById(picture);
+        ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
     }
 }
 
