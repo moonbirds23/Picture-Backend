@@ -6,10 +6,12 @@ import com.moonbird.picturebackend.common.DeleteRequest;
 import com.moonbird.picturebackend.model.dto.picture.*;
 import com.moonbird.picturebackend.model.entity.Picture;
 import com.baomidou.mybatisplus.extension.service.IService;
+import com.moonbird.picturebackend.model.entity.Space;
 import com.moonbird.picturebackend.model.entity.User;
 import com.moonbird.picturebackend.model.vo.PictureVO;
 
 import javax.servlet.http.HttpServletRequest;
+import java.util.List;
 
 /**
  * @author 17153
@@ -108,4 +110,15 @@ public interface PictureService extends IService<Picture> {
      * 编辑图片
      */
     void editPicture(PictureEditRequest pictureEditRequest, User loginUser);
+
+    /**
+     * 根据颜色搜图
+     *
+     * @param PicColor
+     * @param spaceId
+     * @param loginUser
+     * @return
+     */
+    public List<PictureVO> searchByColor(String PicColor, Long spaceId, User loginUser);
+
 }

@@ -46,4 +46,9 @@ public class UploadPictureResult {
      */
     private String thumbnailUrl;
 
+    /**
+     * 图片颜色主题
+     */
+    private String picColor;
+
 }

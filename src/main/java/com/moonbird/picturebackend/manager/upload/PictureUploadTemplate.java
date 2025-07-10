@@ -66,7 +66,7 @@ public abstract class PictureUploadTemplate {
             if (CollUtil.isNotEmpty(objectList)) {
                 CIObject compressedCiObject = objectList.get(0);
                 CIObject thumbailCiObject = objectList.get(1);
-                return bulidresult(originFilename, compressedCiObject,thumbailCiObject);
+                return bulidresult(originFilename, compressedCiObject, thumbailCiObject, imageInfo);
             }
             return bulidresult(imageInfo, originFilename, file, uploadPath);
         } catch (Exception e) {
@@ -77,7 +77,7 @@ public abstract class PictureUploadTemplate {
         }
     }
 
-    private UploadPictureResult bulidresult(String originFilename, CIObject compressedCiObject,CIObject thumbailCiObject) {
+    private UploadPictureResult bulidresult(String originFilename, CIObject compressedCiObject, CIObject thumbailCiObject, ImageInfo imageInfo) {
         UploadPictureResult uploadPictureResult = new UploadPictureResult();
 
         int picWidth = compressedCiObject.getWidth();
@@ -92,6 +92,8 @@ public abstract class PictureUploadTemplate {
         uploadPictureResult.setPicSize(compressedCiObject.getSize().longValue());
         uploadPictureResult.setUrl(cosClientConfig.getHost() + "/" + compressedCiObject.getKey());
         uploadPictureResult.setThumbnailUrl(cosClientConfig.getHost() + "/" + thumbailCiObject.getKey());
+        uploadPictureResult.setPicColor(imageInfo.getAve());
+
         // 返回
         return uploadPictureResult;
     }
@@ -128,6 +130,8 @@ public abstract class PictureUploadTemplate {
         uploadPictureResult.setPicFormat(imageInfo.getFormat());
         uploadPictureResult.setPicSize(FileUtil.size(file));
         uploadPictureResult.setUrl(cosClientConfig.getHost() + "/" + uploadPath);
+        uploadPictureResult.setPicColor(imageInfo.getAve());
+
         // 返回
         return uploadPictureResult;
     }

@@ -36,5 +36,10 @@ public class PictureUpdateRequest implements Serializable {
      */
     private List<String> tags;
 
+    /**
+     * 图片颜色主题
+     */
+    private String picColor;
+
     private static final long serialVersionUID = 1L;
 }

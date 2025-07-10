@@ -103,6 +103,11 @@ public class PictureVO implements Serializable {
      */
     private Long spaceId;
 
+    /**
+     * 图片颜色主题
+     */
+    private String picColor;
+
     private static final long serialVersionUID = 1L;
 
 

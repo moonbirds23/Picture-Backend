@@ -96,5 +96,14 @@ public class PictureQueryRequest extends PageRequest implements Serializable {
      */
     private Long reviewerId;
 
+    /**
+     * 查询起始时间
+     */
+    private Data startDate;
+
+    /**
+     * 查询结束时间
+     */
+    private Data endDate;
 
 }

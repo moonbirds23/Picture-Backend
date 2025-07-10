@@ -7,6 +7,8 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.moonbird.picturebackend.annotation.AuthCheck;
+import com.moonbird.picturebackend.api.imageSerach.ImageSearchApiFacade;
+import com.moonbird.picturebackend.api.imageSerach.model.ImageSearchResult;
 import com.moonbird.picturebackend.common.BaseResponse;
 import com.moonbird.picturebackend.common.DeleteRequest;
 import com.moonbird.picturebackend.common.ResultUtils;
@@ -341,5 +343,38 @@ public class PictureController {
         return ResultUtils.success(uploadCount);
     }
 
+    /**
+     * 以图搜图
+     *
+     * @param searchPictureRequest
+     * @return
+     */
+    @PostMapping("/picture/search/picture")
+    public BaseResponse<List<ImageSearchResult>> searchPictureByPicture(@RequestBody SearchPictureRequest searchPictureRequest) {
+        ThrowUtils.throwIf(searchPictureRequest == null, ErrorCode.PARAMS_ERROR);
+        Long imageId = searchPictureRequest.getImageId();
+        ThrowUtils.throwIf(imageId == null, ErrorCode.PARAMS_ERROR);
+        Picture oldPicture = pictureService.getById(imageId);
+        ThrowUtils.throwIf(oldPicture == null, ErrorCode.PARAMS_ERROR);
+        String thumbnailUrl = oldPicture.getThumbnailUrl();
+        List<ImageSearchResult> imageSearchResults = ImageSearchApiFacade.searchImage(thumbnailUrl);
+        return ResultUtils.success(imageSearchResults);
+    }
 
+    /**
+     * 批量抓取
+     */
+    @PostMapping("/picture/search/color")
+    @AuthCheck(mustRole = UserConstant.ADMIN_ROLE)
+    public BaseResponse<List<PictureVO>> searchPictureByColor(
+            @RequestBody SearchPictureColorRequest searchPictureColorRequest,
+            HttpServletRequest request
+    ) {
+        ThrowUtils.throwIf(searchPictureColorRequest == null, ErrorCode.PARAMS_ERROR);
+        User loginUser = userService.getLoginUser(request);
+        Long spaceId = searchPictureColorRequest.getSpaceId();
+        String picColor = searchPictureColorRequest.getPicColor();
+        List<PictureVO> pictureVOS = pictureService.searchByColor(picColor, spaceId, loginUser);
+        return ResultUtils.success(pictureVOS);
+    }
 }

@@ -9,20 +9,17 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.moonbird.picturebackend.exception.BusinessException;
 import com.moonbird.picturebackend.exception.ErrorCode;
 import com.moonbird.picturebackend.exception.ThrowUtils;
+import com.moonbird.picturebackend.mapper.SpaceMapper;
 import com.moonbird.picturebackend.model.dto.space.SpaceAddRequest;
 import com.moonbird.picturebackend.model.dto.space.SpaceQueryRequest;
-import com.moonbird.picturebackend.model.entity.Picture;
 import com.moonbird.picturebackend.model.entity.Space;
 import com.moonbird.picturebackend.model.entity.User;
 import com.moonbird.picturebackend.model.enums.SpaceLevelEnum;
-import com.moonbird.picturebackend.model.vo.PictureVO;
 import com.moonbird.picturebackend.model.vo.SpaceVO;
 import com.moonbird.picturebackend.model.vo.UserVO;
 import com.moonbird.picturebackend.service.SpaceService;
-import com.moonbird.picturebackend.mapper.SpaceMapper;
 import com.moonbird.picturebackend.service.UserService;
 import org.springframework.beans.BeanUtils;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -31,10 +28,7 @@ import javax.servlet.http.HttpServletRequest;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.stream.Collectors;
-
-import static net.sf.jsqlparser.util.validation.metadata.NamedObject.user;
 
 /**
  * @author admin

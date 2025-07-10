@@ -27,6 +27,8 @@ import com.moonbird.picturebackend.service.PictureService;
 import com.moonbird.picturebackend.mapper.PictureMapper;
 import com.moonbird.picturebackend.service.SpaceService;
 import com.moonbird.picturebackend.service.UserService;
+import com.moonbird.picturebackend.utils.ColorSimilarUtils;
+import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.ibatis.transaction.Transaction;
 import org.jsoup.Jsoup;
@@ -41,9 +43,12 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.annotation.Resource;
 import javax.servlet.http.HttpServletRequest;
+import java.awt.*;
 import java.io.IOException;
 import java.util.*;
+import java.util.List;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * @author 17153
@@ -160,6 +165,7 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         picture.setPicHeight(uploadPictureResult.getPicHeight());
         picture.setPicScale(uploadPictureResult.getPicScale());
         picture.setPicFormat(uploadPictureResult.getPicFormat());
+        picture.setPicColor(uploadPictureResult.getPicColor());
         picture.setUserId(loginUser.getId());
         // 补充审核信息
         this.fillReviewParams(picture, loginUser);
@@ -215,6 +221,9 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         String searchText = pictureQueryRequest.getSearchText();
         Long userId = pictureQueryRequest.getUserId();
 
+        Data startDate = pictureQueryRequest.getStartDate();
+        Data endDate = pictureQueryRequest.getEndDate();
+
         String sortField = pictureQueryRequest.getSortField();
         String sortOrder = pictureQueryRequest.getSortOrder();
         // 从多字段中搜索
@@ -243,6 +252,11 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         queryWrapper.eq(ObjUtil.isNotEmpty(picHeight), "picHeight", picHeight);
         queryWrapper.eq(ObjUtil.isNotEmpty(picSize), "picSize", picSize);
         queryWrapper.eq(ObjUtil.isNotEmpty(picScale), "picScale", picScale);
+
+        queryWrapper.ge(ObjUtil.isNotEmpty(startDate), "editTime", startDate);
+        queryWrapper.lt(ObjUtil.isNotEmpty(endDate), "editTime", endDate);
+
+
         // JSON 数组查询
         if (CollUtil.isNotEmpty(tags)) {
             for (String tag : tags) {
@@ -521,6 +535,46 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         // 操作数据库
         boolean result = this.updateById(picture);
         ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
+    }
+
+    @Override
+    public List<PictureVO> searchByColor(String PicColor, Long spaceId, User loginUser) {
+        ThrowUtils.throwIf(PicColor == null, ErrorCode.PARAMS_ERROR);
+        ThrowUtils.throwIf(spaceId == null, ErrorCode.NO_AUTH_ERROR);
+        ThrowUtils.throwIf(loginUser == null, ErrorCode.NO_AUTH_ERROR);
+
+        Space space = spaceService.getById(spaceId);
+        ThrowUtils.throwIf(space == null, ErrorCode.NOT_FOUND_ERROR);
+        if (!space.getUserId().equals(loginUser.getId())) {
+            throw new BusinessException(ErrorCode.NO_AUTH_ERROR);
+        }
+
+        // 获取该空间下的所有图片列表
+        List<Picture> spacePicList = this.lambdaQuery()
+                .eq(Picture::getSpaceId, spaceId)
+                .isNotNull(Picture::getPicColor)
+                .list();
+        if (spacePicList.isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        // 将所有图片的颜色进行评分
+        Color targetColor = Color.decode(PicColor);
+        List<Picture> sortedPictureList = spacePicList.stream().sorted(Comparator.comparing(picture -> {
+                    String picColor = picture.getPicColor();
+                    if (picColor == null) {
+                        return Double.MAX_VALUE;
+                    }
+                    Color color = Color.decode(picColor);
+                    // calculateSimilarity越大越相似
+                    return -ColorSimilarUtils.calculateSimilarity(targetColor, color);
+                })).limit(12)
+                .collect(Collectors.toList());
+        log.info("{}", sortedPictureList);
+
+        return sortedPictureList.stream()
+                .map(PictureVO::objToVo)
+                .collect(Collectors.toList());
     }
 }
 
