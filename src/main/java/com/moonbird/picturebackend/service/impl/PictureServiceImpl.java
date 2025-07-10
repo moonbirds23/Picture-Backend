@@ -7,7 +7,6 @@ import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
-import com.moonbird.picturebackend.common.DeleteRequest;
 import com.moonbird.picturebackend.exception.BusinessException;
 import com.moonbird.picturebackend.exception.ErrorCode;
 import com.moonbird.picturebackend.exception.ThrowUtils;
@@ -30,13 +29,11 @@ import com.moonbird.picturebackend.service.UserService;
 import com.moonbird.picturebackend.utils.ColorSimilarUtils;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
-import org.apache.ibatis.transaction.Transaction;
 import org.jsoup.Jsoup;
 import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.select.Elements;
 import org.springframework.beans.BeanUtils;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -48,7 +45,6 @@ import java.io.IOException;
 import java.util.*;
 import java.util.List;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 
 /**
  * @author 17153
@@ -575,6 +571,54 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         return sortedPictureList.stream()
                 .map(PictureVO::objToVo)
                 .collect(Collectors.toList());
+    }
+
+    @Override
+    public void pictureEditBatch(PictureEditBatchRequest pictureEditBatchRequest, User loginUser) {
+        // 校验参数
+        List<Long> pictureIdList = pictureEditBatchRequest.getPictureIdList();
+        Long spaceId = pictureEditBatchRequest.getSpaceId();
+        ThrowUtils.throwIf(spaceId == null, ErrorCode.NO_AUTH_ERROR);
+        ThrowUtils.throwIf(pictureIdList.isEmpty(), ErrorCode.PARAMS_ERROR);
+        ThrowUtils.throwIf(loginUser == null, ErrorCode.NO_AUTH_ERROR);
+        // 获取更新参数
+        List<String> tags = pictureEditBatchRequest.getTags();
+        String category = pictureEditBatchRequest.getCategory();
+        Space space = spaceService.getById(spaceId);
+        ThrowUtils.throwIf(space == null, ErrorCode.NOT_FOUND_ERROR);
+        // 校验权限
+        if (!loginUser.getId().equals(space.getUserId())) {
+            throw new BusinessException(ErrorCode.NO_AUTH_ERROR);
+        }
+        // 根据查询词搜索图片列表
+        List<Picture> pictureList = this.lambdaQuery()
+                //这里表示查询时只返回 Picture 实体类中的 id 和 spaceId 字段。如果不调用 select() 方法，默认会查询所有字段
+                .select(Picture::getId, Picture::getSpaceId)
+                //等值条件，即 spaceId 等于某个值
+                .eq(Picture::getSpaceId, spaceId)
+                //字段值在某个集合中
+                .in(Picture::getId, pictureIdList)
+                //返回一个符合上述要求的 List<Picture> 类型的列表
+                .list();
+        log.info("{}", pictureList);
+        if (pictureList.isEmpty()) {
+            // 没有符合要求的图片
+            return;
+        }
+        // 遍历图片列表，对分类和标签进行更新
+        pictureList.forEach(picture -> {
+            // 添加了分类和标签就会自动填装
+            if (StrUtil.isNotBlank(category)) {
+                picture.setCategory(category);
+            }
+            if (CollUtil.isNotEmpty(tags)) {
+                picture.setTags(JSONUtil.toJsonStr(tags));
+            }
+        });
+        log.info("{}", pictureList);
+        // 将填充的进行批量更新
+        boolean result = this.updateBatchById(pictureList);
+        ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
     }
 }
 

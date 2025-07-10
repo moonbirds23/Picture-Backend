@@ -2,11 +2,9 @@ package com.moonbird.picturebackend.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.moonbird.picturebackend.common.DeleteRequest;
 import com.moonbird.picturebackend.model.dto.picture.*;
 import com.moonbird.picturebackend.model.entity.Picture;
 import com.baomidou.mybatisplus.extension.service.IService;
-import com.moonbird.picturebackend.model.entity.Space;
 import com.moonbird.picturebackend.model.entity.User;
 import com.moonbird.picturebackend.model.vo.PictureVO;
 
@@ -120,5 +118,11 @@ public interface PictureService extends IService<Picture> {
      * @return
      */
     public List<PictureVO> searchByColor(String PicColor, Long spaceId, User loginUser);
+
+
+    /**
+     * 批量修改图片
+     */
+    public void pictureEditBatch(PictureEditBatchRequest pictureEditBatchRequest, User loginUser);
 
 }

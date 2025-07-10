@@ -377,4 +377,19 @@ public class PictureController {
         List<PictureVO> pictureVOS = pictureService.searchByColor(picColor, spaceId, loginUser);
         return ResultUtils.success(pictureVOS);
     }
+
+    /**
+     * 批量修改图片的分类或标签
+     */
+    @PostMapping("/picture/eidt/batch")
+    public BaseResponse<Boolean> pictureEditByBatch(
+            @RequestBody PictureEditBatchRequest pictureEditBatchRequest,
+            HttpServletRequest request
+    ) {
+        ThrowUtils.throwIf(pictureEditBatchRequest == null, ErrorCode.PARAMS_ERROR);
+        User loginUser = userService.getLoginUser(request);
+        log.info("{}", pictureEditBatchRequest);
+        pictureService.pictureEditBatch(pictureEditBatchRequest, loginUser);
+        return ResultUtils.success(true);
+    }
 }
