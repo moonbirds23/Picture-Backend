@@ -29,8 +29,6 @@ spring:
     port: 6379
     connect-timeout: 5000
 
-
-
 knife4j:
   enable: true
   openapi:
@@ -42,6 +40,12 @@ knife4j:
         api-rule: package
         api-rule-resources:
           - com.moonbird.picturebackend.controller
+
+# 阿里云 AI 配置
+aliYunAi:
+  apiKey: sk-2f45065383504f948ed9ecd31445f3e4
+
+
 mybatis-plus:
   configuration:
     # MyBatis 配置

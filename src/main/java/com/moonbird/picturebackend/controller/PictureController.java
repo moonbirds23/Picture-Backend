@@ -1,12 +1,16 @@
 package com.moonbird.picturebackend.controller;
 
 import cn.hutool.core.util.RandomUtil;
+import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSON;
 import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.moonbird.picturebackend.annotation.AuthCheck;
+import com.moonbird.picturebackend.api.aliyunai.model.CreateOutPaintingTaskRequest;
+import com.moonbird.picturebackend.api.aliyunai.model.CreateOutPaintingTaskResponse;
+import com.moonbird.picturebackend.api.aliyunai.model.GetOutPaintingTaskResponse;
 import com.moonbird.picturebackend.api.imageSerach.ImageSearchApiFacade;
 import com.moonbird.picturebackend.api.imageSerach.model.ImageSearchResult;
 import com.moonbird.picturebackend.common.BaseResponse;
@@ -76,6 +80,8 @@ public class PictureController {
     private CosManager cosManager;
     @Autowired
     private SpaceService spaceService;
+    @Autowired
+    private com.moonbird.picturebackend.api.aliyunai.aliYunAiApi aliYunAiApi;
 
 
     /**
@@ -392,4 +398,26 @@ public class PictureController {
         pictureService.pictureEditBatch(pictureEditBatchRequest, loginUser);
         return ResultUtils.success(true);
     }
+
+    @PostMapping("/out_painting/create_task")
+    public BaseResponse<CreateOutPaintingTaskResponse> createPictureOutPaintingTask(
+            @RequestBody CreatePictureOutPaintingTaskRequest createPictureOutPaintingTaskRequest,
+            HttpServletRequest request) {
+        // 非空判断处理
+        ThrowUtils.throwIf(createPictureOutPaintingTaskRequest == null || request == null, ErrorCode.PARAMS_ERROR);
+        User loginUser = userService.getLoginUser(request);
+        CreateOutPaintingTaskResponse response = pictureService.createPictureOutPaintingTask(createPictureOutPaintingTaskRequest, loginUser);
+        return ResultUtils.success(response);
+    }
+
+    /**
+     * 查询 AI 扩图任务
+     */
+    @GetMapping("/out_painting/get_task")
+    public BaseResponse<GetOutPaintingTaskResponse> getPictureOutPaintingTask(String taskId) {
+        ThrowUtils.throwIf(StrUtil.isBlank(taskId), ErrorCode.PARAMS_ERROR);
+        GetOutPaintingTaskResponse task = aliYunAiApi.getOutPaintingTask(taskId);
+        return ResultUtils.success(task);
+    }
+
 }

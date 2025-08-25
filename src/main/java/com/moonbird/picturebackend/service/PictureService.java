@@ -2,6 +2,8 @@ package com.moonbird.picturebackend.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.moonbird.picturebackend.api.aliyunai.model.CreateOutPaintingTaskRequest;
+import com.moonbird.picturebackend.api.aliyunai.model.CreateOutPaintingTaskResponse;
 import com.moonbird.picturebackend.model.dto.picture.*;
 import com.moonbird.picturebackend.model.entity.Picture;
 import com.baomidou.mybatisplus.extension.service.IService;
@@ -125,4 +127,12 @@ public interface PictureService extends IService<Picture> {
      */
     public void pictureEditBatch(PictureEditBatchRequest pictureEditBatchRequest, User loginUser);
 
+    /**
+     * 创建扩图任务
+     *
+     * @param createPictureOutPaintingTaskRequest
+     * @param loginUser
+     * @return
+     */
+    CreateOutPaintingTaskResponse createPictureOutPaintingTask(CreatePictureOutPaintingTaskRequest createPictureOutPaintingTaskRequest, User loginUser);
 }
