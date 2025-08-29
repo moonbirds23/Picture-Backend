@@ -21,6 +21,11 @@ import com.moonbird.picturebackend.exception.BusinessException;
 import com.moonbird.picturebackend.exception.ErrorCode;
 import com.moonbird.picturebackend.exception.ThrowUtils;
 import com.moonbird.picturebackend.manager.CosManager;
+import com.moonbird.picturebackend.manager.auth.SpaceUserAuthManager;
+import com.moonbird.picturebackend.manager.auth.StpKit;
+import com.moonbird.picturebackend.manager.auth.annotation.SaSpaceCheckPermission;
+import com.moonbird.picturebackend.manager.auth.model.SpaceUserPermission;
+import com.moonbird.picturebackend.manager.auth.model.SpaceUserPermissionConstant;
 import com.moonbird.picturebackend.model.dto.picture.*;
 
 import com.moonbird.picturebackend.model.dto.space.SpaceLevel;
@@ -68,7 +73,10 @@ public class PictureController {
     private UserService userService;
     @Resource
     private StringRedisTemplate stringRedisTemplate;
-
+    @Resource
+    private SpaceUserAuthManager spaceUserAuthManager;
+    @Resource
+    private SpaceService spaceService;
     // 构造本地缓存
     private final Cache<String, String> LOCAL_CACHE =
             Caffeine.newBuilder().initialCapacity(1024)
@@ -78,8 +86,6 @@ public class PictureController {
                     .build();
     @Resource
     private CosManager cosManager;
-    @Autowired
-    private SpaceService spaceService;
     @Autowired
     private com.moonbird.picturebackend.api.aliyunai.aliYunAiApi aliYunAiApi;
 
@@ -106,6 +112,7 @@ public class PictureController {
      * 上传图片（可重新上传）
      */
     @PostMapping("/upload")
+    @SaSpaceCheckPermission(value = SpaceUserPermissionConstant.PICTURE_UPLOAD)
     public BaseResponse<PictureVO> uploadPicture(
             @RequestPart("file") MultipartFile multipartFile,
             PictureUploadRequest pictureUploadRequest,
@@ -120,6 +127,7 @@ public class PictureController {
      * 通过 URL 上传图片（可重新上传）
      */
     @PostMapping("/upload/url")
+    @SaSpaceCheckPermission(value = SpaceUserPermissionConstant.PICTURE_UPLOAD)
     public BaseResponse<PictureVO> uploadPictureByUrl(
             @RequestBody PictureUploadRequest pictureUploadRequest,
             HttpServletRequest request) {
@@ -131,6 +139,7 @@ public class PictureController {
 
 
     @PostMapping("/delete")
+    @SaSpaceCheckPermission(value = SpaceUserPermissionConstant.PICTURE_DELETE)
     public BaseResponse<Boolean> deletePicture(@RequestBody DeleteRequest deleteRequest,
                                                HttpServletRequest request) {
         Long pictureId = deleteRequest.getId();
@@ -173,6 +182,7 @@ public class PictureController {
      * 编辑图片（给用户使用）
      */
     @PostMapping("/edit")
+    @SaSpaceCheckPermission(value = SpaceUserPermissionConstant.PICTURE_EDIT)
     public BaseResponse<Boolean> editPicture(@RequestBody PictureEditRequest pictureEditRequest, HttpServletRequest request) {
         if (pictureEditRequest == null || pictureEditRequest.getId() <= 0) {
             throw new BusinessException(ErrorCode.PARAMS_ERROR);
@@ -198,6 +208,8 @@ public class PictureController {
 
     /**
      * 根据 id 获取图片（封装类）
+     * 未进行登录操作也能访问该接口
+     * 因此这里使用编程式权限校验方式
      */
     @GetMapping("/get/vo")
     public BaseResponse<PictureVO> getPictureVOById(long id, HttpServletRequest request) {
@@ -207,11 +219,18 @@ public class PictureController {
         ThrowUtils.throwIf(picture == null, ErrorCode.NOT_FOUND_ERROR);
         // 对空间进行校验
         Long spaceId = picture.getSpaceId();
+        Space space = null;
         if (spaceId != null) {
-            // 为私有空间
-            User loginUser = userService.getLoginUser(request);
-            pictureService.checkPictureAuth(loginUser, picture);
+            boolean hasPermission = StpKit.SPACE.hasPermission(SpaceUserPermissionConstant.PICTURE_VIEW);
+            ThrowUtils.throwIf(!hasPermission, ErrorCode.NO_AUTH_ERROR);
+            space = spaceService.getById(spaceId);
+            ThrowUtils.throwIf(space == null, ErrorCode.NOT_FOUND_ERROR, "空间不存在");
         }
+        // 获取权限列表
+        User loginUser = userService.getLoginUser(request);
+        List<String> permissionList = spaceUserAuthManager.getPermissionList(space, loginUser);
+        PictureVO pictureVO = pictureService.getPictureVO(picture, request);
+        pictureVO.setPermissionList(permissionList);
         // 获取封装类
         return ResultUtils.success(pictureService.getPictureVO(picture, request));
     }
@@ -246,12 +265,8 @@ public class PictureController {
         Long spaceId = pictureQueryRequest.getSpaceId();
         if (spaceId != null) {
             // 私有图库
-            User loginUser = userService.getLoginUser(request);
-            Space space = spaceService.getById(spaceId);
-            ThrowUtils.throwIf(space == null, ErrorCode.NOT_FOUND_ERROR, "空间不存在");
-            if (!loginUser.getId().equals(space.getUserId())) {
-                throw new BusinessException(ErrorCode.NOT_FOUND_ERROR, "没有权限进行访问");
-            }
+            boolean hasPermission = StpKit.SPACE.hasPermission(SpaceUserPermissionConstant.PICTURE_VIEW);
+            ThrowUtils.throwIf(!hasPermission, ErrorCode.NO_AUTH_ERROR);
         } else {
             // 公共空间
             pictureQueryRequest.setSpaceIdIsNull(true);
@@ -338,7 +353,7 @@ public class PictureController {
      * 批量抓取
      */
     @PostMapping("/upload/batch")
-    @AuthCheck(mustRole = UserConstant.ADMIN_ROLE)
+    @SaSpaceCheckPermission(value = SpaceUserPermissionConstant.PICTURE_EDIT)
     public BaseResponse<Integer> uploadPictureByBatch(
             @RequestBody PictureUploadByBatchRequest pictureUploadByBatchRequest,
             HttpServletRequest request
@@ -368,9 +383,10 @@ public class PictureController {
     }
 
     /**
-     * 批量抓取
+     * 以颜色搜图
      */
     @PostMapping("/picture/search/color")
+    @SaSpaceCheckPermission(value = SpaceUserPermissionConstant.PICTURE_VIEW)
     @AuthCheck(mustRole = UserConstant.ADMIN_ROLE)
     public BaseResponse<List<PictureVO>> searchPictureByColor(
             @RequestBody SearchPictureColorRequest searchPictureColorRequest,
@@ -388,6 +404,7 @@ public class PictureController {
      * 批量修改图片的分类或标签
      */
     @PostMapping("/picture/eidt/batch")
+    @SaSpaceCheckPermission(value = SpaceUserPermissionConstant.PICTURE_EDIT)
     public BaseResponse<Boolean> pictureEditByBatch(
             @RequestBody PictureEditBatchRequest pictureEditBatchRequest,
             HttpServletRequest request
@@ -414,6 +431,7 @@ public class PictureController {
      * 查询 AI 扩图任务
      */
     @GetMapping("/out_painting/get_task")
+    @SaSpaceCheckPermission(value = SpaceUserPermissionConstant.PICTURE_EDIT)
     public BaseResponse<GetOutPaintingTaskResponse> getPictureOutPaintingTask(String taskId) {
         ThrowUtils.throwIf(StrUtil.isBlank(taskId), ErrorCode.PARAMS_ERROR);
         GetOutPaintingTaskResponse task = aliYunAiApi.getOutPaintingTask(taskId);

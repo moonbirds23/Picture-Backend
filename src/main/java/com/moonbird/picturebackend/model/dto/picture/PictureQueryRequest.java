@@ -5,6 +5,7 @@ import lombok.Data;
 import lombok.EqualsAndHashCode;
 
 import java.io.Serializable;
+import java.util.Date;
 import java.util.List;
 
 @EqualsAndHashCode(callSuper = true)
@@ -99,11 +100,11 @@ public class PictureQueryRequest extends PageRequest implements Serializable {
     /**
      * 查询起始时间
      */
-    private Data startDate;
+    private Date startDate;
 
     /**
      * 查询结束时间
      */
-    private Data endDate;
+    private Date endDate;
 
 }

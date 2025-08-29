@@ -95,6 +95,8 @@ public interface PictureService extends IService<Picture> {
 
     /**
      * 对图片的修改和删除权限校验
+     * 已使用StpKit权限校验覆盖
+     * 不再使用该方法
      *
      * @param user
      * @param picture

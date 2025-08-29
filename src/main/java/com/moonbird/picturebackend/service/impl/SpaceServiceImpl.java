@@ -13,11 +13,15 @@ import com.moonbird.picturebackend.mapper.SpaceMapper;
 import com.moonbird.picturebackend.model.dto.space.SpaceAddRequest;
 import com.moonbird.picturebackend.model.dto.space.SpaceQueryRequest;
 import com.moonbird.picturebackend.model.entity.Space;
+import com.moonbird.picturebackend.model.entity.SpaceUser;
 import com.moonbird.picturebackend.model.entity.User;
 import com.moonbird.picturebackend.model.enums.SpaceLevelEnum;
+import com.moonbird.picturebackend.model.enums.SpaceRoleEnum;
+import com.moonbird.picturebackend.model.enums.SpaceTypeEnum;
 import com.moonbird.picturebackend.model.vo.SpaceVO;
 import com.moonbird.picturebackend.model.vo.UserVO;
 import com.moonbird.picturebackend.service.SpaceService;
+import com.moonbird.picturebackend.service.SpaceUserService;
 import com.moonbird.picturebackend.service.UserService;
 import org.springframework.beans.BeanUtils;
 import org.springframework.stereotype.Service;
@@ -43,6 +47,8 @@ public class SpaceServiceImpl extends ServiceImpl<SpaceMapper, Space>
     private UserService userService;
     @Resource
     private TransactionTemplate transactionTemplate;
+    @Resource
+    private SpaceUserService spaceUserService;
 
     @Override
     public void validSpace(Space space, boolean add) {
@@ -50,14 +56,20 @@ public class SpaceServiceImpl extends ServiceImpl<SpaceMapper, Space>
         // 从对象中取值
         Integer spaceLevel = space.getSpaceLevel();
         String spaceName = space.getSpaceName();
+        Integer spaceType = space.getSpaceType();
         // 新增空间校准
         ThrowUtils.throwIf(spaceLevel == null, ErrorCode.PARAMS_ERROR, "空间等级不能为空");
         ThrowUtils.throwIf(spaceName == null, ErrorCode.PARAMS_ERROR, "空间名称不能为空");
+        ThrowUtils.throwIf(spaceType == null, ErrorCode.PARAMS_ERROR, "空间类型不能为空");
         SpaceLevelEnum spaceLevelEnum = SpaceLevelEnum.getEnumByValue(spaceLevel);
+        SpaceTypeEnum spaceTypeEnum = SpaceTypeEnum.getEnumByValue(spaceType);
         if (!add) {
             // 更新空间
             if (StrUtil.isNotBlank(spaceName) && spaceName.length() > 20) {
                 throw new BusinessException(ErrorCode.PARAMS_ERROR, "空间名称太长");
+            }
+            if (spaceType != null && spaceTypeEnum == null) {
+                throw new BusinessException(ErrorCode.PARAMS_ERROR, "空间类型不存在");
             }
         }
     }
@@ -162,6 +174,9 @@ public class SpaceServiceImpl extends ServiceImpl<SpaceMapper, Space>
         if (spaceAddRequest.getSpaceLevel() == null) {
             space.setSpaceLevel(SpaceLevelEnum.COMMON.getValue());
         }
+        if (spaceAddRequest.getSpaceType() == null) {
+            space.setSpaceType(SpaceTypeEnum.PRIVATE.getValue());
+        }
         Long userId = loginUser.getId();
         fillSpaceBySpaceLevel(space);
         validSpace(space, false);
@@ -173,11 +188,26 @@ public class SpaceServiceImpl extends ServiceImpl<SpaceMapper, Space>
         synchronized (lock) {
             Long newSpaceId = transactionTemplate.execute(status -> {
                 // 查询是否存在
-                boolean exists = this.lambdaQuery().eq(Space::getUserId, userId).exists();
+                boolean exists = this.lambdaQuery()
+                        // 同时查询是否拥有多个私有空间或者团体空间
+                        // 用户在创建该空间时，1.查询用户在数据库中是否存在该userId的空间 2.查询新创建的空间类型与已存在空间类型相同
+                        // 如果满足上述条件 则说明用户同种空间类型创建了两个，则此次创建失败
+                        .eq(Space::getUserId, userId)
+                        .eq(Space::getSpaceType, spaceAddRequest.getSpaceType())
+                        .exists();
                 ThrowUtils.throwIf(exists, ErrorCode.OPERATION_ERROR, "每个用户仅能有一个私有空间");
                 // 写入数据库
                 boolean result = this.save(space);
                 ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
+                if (SpaceTypeEnum.TEAM.getValue() == spaceAddRequest.getSpaceType()) {
+                    // 创建空间时如果该空间是团队空间，则关联新增团队成员记录
+                    SpaceUser spaceUser = new SpaceUser();
+                    spaceUser.setSpaceId(space.getId());
+                    spaceUser.setUserId(userId);
+                    spaceUser.setSpaceRole(SpaceRoleEnum.ADMIN.getValue());
+                    result = spaceUserService.save(spaceUser);
+                    ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "创建团队成员记录失败");
+                }
                 // 返回新写入的数据 id
                 return space.getId();
             });
