@@ -94,16 +94,6 @@ public interface PictureService extends IService<Picture> {
     public void clearPicture(Picture oldPicture);
 
     /**
-     * 对图片的修改和删除权限校验
-     * 已使用StpKit权限校验覆盖
-     * 不再使用该方法
-     *
-     * @param user
-     * @param picture
-     */
-    public void checkPictureAuth(User user, Picture picture);
-
-    /**
      * 删除图片
      */
     void deletePicture(long pictureId, User loginUser);

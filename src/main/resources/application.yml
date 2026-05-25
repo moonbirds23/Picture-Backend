@@ -43,7 +43,7 @@ knife4j:
 
 # 阿里云 AI 配置
 aliYunAi:
-  apiKey: sk-2f45065383504f948ed9ecd31445f3e4
+  apiKey: ${ALIYUN_AI_API_KEY:your-api-key}
 
 
 mybatis-plus:
