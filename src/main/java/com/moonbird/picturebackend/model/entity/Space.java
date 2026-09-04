@@ -63,6 +63,27 @@ public class Space {
      */
     private Long userId;
 
+    /** Stage C contract fields; legacy fields remain during the compatibility window. */
+    private Long ownerUserId;
+
+    private String name;
+
+    private String spaceKind;
+
+    private Long maxSizeBytes;
+
+    private Long maxPictureCount;
+
+    private Long totalSizeBytes;
+
+    private Long totalPictureCount;
+
+    private Date createdAt;
+
+    private Date updatedAt;
+
+    private Date deletedAt;
+
     /**
      * 创建时间
      */

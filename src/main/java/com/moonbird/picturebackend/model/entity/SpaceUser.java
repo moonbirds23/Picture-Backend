@@ -43,4 +43,9 @@ public class SpaceUser {
      * 更新时间
      */
     private Date updateTime;
+
+    /** Stage C contract timestamps. */
+    private Date createdAt;
+
+    private Date updatedAt;
 }

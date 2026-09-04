@@ -239,7 +239,7 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
             );
         }
         // 审核信息
-        queryWrapper.eq(ObjUtil.isNotEmpty(reviewStatus), "review_status", reviewStatus);
+        queryWrapper.eq(ObjUtil.isNotEmpty(reviewStatus), "legacy_review_status", reviewStatus);
         queryWrapper.like(StrUtil.isNotBlank(reviewMessage), "review_message", reviewMessage);
         queryWrapper.eq(ObjUtil.isNotEmpty(reviewerId), "reviewer_id", reviewerId);
         // 图片信息
@@ -264,7 +264,7 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         // JSON 数组查询
         if (CollUtil.isNotEmpty(tags)) {
             for (String tag : tags) {
-                queryWrapper.like("tags", "\"" + tag + "\"");
+                queryWrapper.apply("tags @> CAST({0} AS jsonb)", JSONUtil.toJsonStr(List.of(tag)));
             }
         }
         // 排序
@@ -676,4 +676,3 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         }
     }
 }
-

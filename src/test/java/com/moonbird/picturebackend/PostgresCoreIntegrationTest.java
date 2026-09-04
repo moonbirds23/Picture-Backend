@@ -84,6 +84,10 @@ class PostgresCoreIntegrationTest {
         User user = userService.getById(userId);
         assertThat(user).isNotNull();
         assertThat(user.getUserAccount()).isEqualTo(account);
+        assertThat(user.getPasswordHash()).isEqualTo(user.getUserPassword());
+        assertThat(user.getDisplayName()).isEqualTo("无名");
+        assertThat(user.getRole()).isEqualTo("USER");
+        assertThat(user.getStatus()).isEqualTo("ACTIVE");
 
         try {
             mockMvc.perform(post("/user/login")
@@ -104,17 +108,28 @@ class PostgresCoreIntegrationTest {
         Space space = spaceService.getById(spaceId);
         assertThat(space).isNotNull();
         assertThat(space.getSpaceName()).isEqualTo("stage-b-space");
+        assertThat(space.getOwnerUserId()).isEqualTo(userId);
+        assertThat(space.getName()).isEqualTo("stage-b-space");
+        assertThat(space.getSpaceKind()).isEqualTo("PERSONAL");
 
         Picture picture = new Picture();
         picture.setUrl("https://example.invalid/stage-b.png");
         picture.setName("stage-b-picture");
         picture.setCategory("integration");
+        picture.setTags("[\"stage-c\"]");
         picture.setPicSize(128L);
         picture.setUserId(userId);
         picture.setSpaceId(space.getId());
         picture.setReviewStatus(0);
         assertThat(pictureMapper.insert(picture)).isEqualTo(1);
-        assertThat(pictureMapper.selectById(picture.getId()).getSpaceId()).isEqualTo(space.getId());
+        Picture persistedPicture = pictureMapper.selectById(picture.getId());
+        assertThat(persistedPicture.getSpaceId()).isEqualTo(space.getId());
+        assertThat(persistedPicture.getOwnerUserId()).isEqualTo(userId);
+        assertThat(persistedPicture.getObjectKey()).isEqualTo(picture.getUrl());
+        assertThat(persistedPicture.getPicHash()).hasSize(64);
+        assertThat(persistedPicture.getVisibility()).isEqualTo("PRIVATE");
+        assertThat(persistedPicture.getReviewState()).isEqualTo("NOT_SUBMITTED");
+        assertThat(persistedPicture.getTags()).isEqualTo("[\"stage-c\"]");
 
         SpaceUser spaceUser = new SpaceUser();
         spaceUser.setSpaceId(space.getId());

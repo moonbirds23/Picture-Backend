@@ -55,6 +55,25 @@ public class User implements Serializable {
      */
     private String userRole;
 
+    /** Stage C contract fields; legacy fields remain during the compatibility window. */
+    private String passwordHash;
+
+    private String displayName;
+
+    private String avatarObjectKey;
+
+    private String profile;
+
+    private String role;
+
+    private String status;
+
+    private Date createdAt;
+
+    private Date updatedAt;
+
+    private Date deletedAt;
+
     /**
      * 编辑时间
      */

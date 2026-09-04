@@ -2,8 +2,10 @@ package com.moonbird.picturebackend.model.entity;
 
 import com.baomidou.mybatisplus.annotation.IdType;
 import com.baomidou.mybatisplus.annotation.TableId;
+import com.baomidou.mybatisplus.annotation.TableField;
 import com.baomidou.mybatisplus.annotation.TableLogic;
 import com.baomidou.mybatisplus.annotation.TableName;
+import com.moonbird.picturebackend.config.JsonbStringTypeHandler;
 
 import java.util.Date;
 
@@ -14,7 +16,7 @@ import lombok.Data;
  *
  * @TableName core.picture
  */
-@TableName(value = "core.picture")
+@TableName(value = "core.picture", autoResultMap = true)
 @Data
 public class Picture {
     /**
@@ -46,6 +48,7 @@ public class Picture {
     /**
      * 标签（JSON 数组）
      */
+    @TableField(typeHandler = JsonbStringTypeHandler.class)
     private String tags;
 
     /**
@@ -102,6 +105,7 @@ public class Picture {
     /**
      * 状态：0-待审核; 1-通过; 2-拒绝
      */
+    @TableField("legacy_review_status")
     private Integer reviewStatus;
 
     /**
@@ -132,4 +136,28 @@ public class Picture {
      * 图片颜色主题
      */
     private String picColor;
+
+    /** Stage C lifecycle contract fields. */
+    private Long ownerUserId;
+
+    private String objectKey;
+
+    private String thumbnailObjectKey;
+
+    private String picHash;
+
+    private String sourceType;
+
+    private String storageLocation;
+
+    private String visibility;
+
+    @TableField("review_status")
+    private String reviewState;
+
+    private Date createdAt;
+
+    private Date updatedAt;
+
+    private Date deletedAt;
 }

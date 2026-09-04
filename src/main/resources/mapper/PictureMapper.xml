@@ -12,7 +12,7 @@
         <result property="name" column="name"/>
         <result property="introduction" column="introduction"/>
         <result property="category" column="category"/>
-        <result property="tags" column="tags"/>
+        <result property="tags" column="tags" typeHandler="com.moonbird.picturebackend.config.JsonbStringTypeHandler"/>
         <result property="picSize" column="pic_size"/>
         <result property="picWidth" column="pic_width"/>
         <result property="picHeight" column="pic_height"/>
@@ -24,10 +24,21 @@
         <result property="editTime" column="edit_time"/>
         <result property="updateTime" column="update_time"/>
         <result property="isDelete" column="is_delete"/>
-        <result property="reviewStatus" column="review_status"/>
+        <result property="reviewStatus" column="legacy_review_status"/>
         <result property="reviewMessage" column="review_message"/>
         <result property="reviewerId" column="reviewer_id"/>
         <result property="reviewTime" column="review_time"/>
+        <result property="ownerUserId" column="owner_user_id"/>
+        <result property="objectKey" column="object_key"/>
+        <result property="thumbnailObjectKey" column="thumbnail_object_key"/>
+        <result property="picHash" column="pic_hash"/>
+        <result property="sourceType" column="source_type"/>
+        <result property="storageLocation" column="storage_location"/>
+        <result property="visibility" column="visibility"/>
+        <result property="reviewState" column="review_status"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+        <result property="deletedAt" column="deleted_at"/>
     </resultMap>
 
     <sql id="Base_Column_List">
@@ -50,9 +61,20 @@
         edit_time,
         update_time,
         is_delete,
-        review_status,
+        legacy_review_status,
         review_message,
         reviewer_id,
-        review_time
+        review_time,
+        owner_user_id,
+        object_key,
+        thumbnail_object_key,
+        pic_hash,
+        source_type,
+        storage_location,
+        visibility,
+        review_status,
+        created_at,
+        updated_at,
+        deleted_at
     </sql>
 </mapper>
