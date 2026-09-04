@@ -436,6 +436,57 @@ class PostgresCoreIntegrationTest {
     // helpers
     // ------------------------------------------------------------------
 
+    @Resource
+    private org.springframework.transaction.PlatformTransactionManager transactionManager;
+
+    @Test
+    void outerTransactionRollbackCompensatesUploadedObjects() {
+        UploadPictureResult upload = new UploadPictureResult();
+        upload.setUrl("https://cos.invalid/picture/rollback.png");
+        upload.setObjectKey("picture/rollback.png");
+        upload.setThumbnailObjectKey("picture/rollback.png.thumbnail.webp");
+        upload.setPicHash("b".repeat(64));
+        upload.setPicName("rollback");
+        upload.setPicSize(3L);
+        upload.setPicWidth(8);
+        upload.setPicHeight(8);
+        upload.setPicScale(1D);
+        upload.setPicFormat("png");
+        when(filePictureUpload.uploadPicture(org.mockito.ArgumentMatchers.any(), anyString())).thenReturn(upload);
+        var outer = new org.springframework.transaction.support.TransactionTemplate(transactionManager);
+        outer.setPropagationBehavior(org.springframework.transaction.TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        java.util.concurrent.atomic.AtomicReference<Long> createdId = new java.util.concurrent.atomic.AtomicReference<>();
+        outer.executeWithoutResult(status -> {
+            User actor = register("rollback");
+            createdId.set(pictureService.uploadPicture(new MockMultipartFile(
+                    "file", "test.png", "image/png", new byte[]{1, 2, 3}), new PictureUploadRequest(), actor).getId());
+            org.mockito.Mockito.verify(cosClient, org.mockito.Mockito.never()).deleteObject(anyString(), anyString());
+            status.setRollbackOnly();
+        });
+        assertThat(pictureMapper.selectById(createdId.get())).isNull();
+        org.mockito.Mockito.verify(cosClient).deleteObject(anyString(), org.mockito.ArgumentMatchers.eq("picture/rollback.png"));
+        org.mockito.Mockito.verify(cosClient).deleteObject(anyString(),
+                org.mockito.ArgumentMatchers.eq("picture/rollback.png.thumbnail.webp"));
+    }
+
+    @Test
+    void oneLiveReferenceProtectsObjectFromCleanup() {
+        User owner = register("cleanup-ref");
+        Picture live = insertPicture(owner.getId(), "PRIVATE", "NOT_SUBMITTED", "protected");
+        // Call target synchronously: assertions must not race @Async.
+        var target = org.springframework.test.util.AopTestUtils
+                .<com.moonbird.picturebackend.service.impl.PictureServiceImpl>getUltimateTargetObject(pictureService);
+        target.clearPicture(live);
+        org.mockito.Mockito.verify(cosClient, org.mockito.Mockito.never()).deleteObject(anyString(), anyString());
+    }
+
+    @Test
+    void batchUrlImportIsDisabledBeforeAnyFetch() {
+        assertThatThrownBy(() -> pictureService.uploadPictureByBatch(null, null))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        error -> assertThat(error.getCode()).isEqualTo(40300));
+    }
+
     private User register(String prefix) {
         String account = prefix + System.nanoTime();
         Long id = userService.userRegister(account, "c3-password", "c3-password");

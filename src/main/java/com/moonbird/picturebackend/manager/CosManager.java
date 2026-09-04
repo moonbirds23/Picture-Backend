@@ -1,6 +1,6 @@
 package com.moonbird.picturebackend.manager;
 
-import cn.hutool.core.io.FileUtil;
+import lombok.extern.slf4j.Slf4j;
 import com.moonbird.picturebackend.config.CosClientConfig;
 import com.qcloud.cos.COSClient;
 import com.qcloud.cos.model.COSObject;
@@ -17,6 +17,7 @@ import java.util.List;
 
 
 @Component
+@Slf4j
 public class CosManager {
 
     @Resource
@@ -64,20 +65,12 @@ public class CosManager {
         // 定义规则列表
         List<PicOperations.Rule> rules = new ArrayList<>();
 
-        // 定义规则1：压缩图片
-        String webpKey = FileUtil.mainName(key) + ".webp";
-        PicOperations.Rule compressRule = new PicOperations.Rule();
-        compressRule.setBucket(config.getBucket());
-        compressRule.setRule("imageMogr2/format/webp");
-        compressRule.setFileId(webpKey);
-        rules.add(compressRule);
-
-        // 定义规则2：缩略图片
+        // Original is canonical; create only one derived thumbnail.
         PicOperations.Rule thumbnailRule = new PicOperations.Rule();
-        String thumbnailKey = FileUtil.mainName(key) + "thumbnail." + FileUtil.getSuffix(key);
-        thumbnailRule.setFileId(thumbnailKey);
+        // Absolute fileid prevents relative owner-prefix duplication in COS.
+        thumbnailRule.setFileId("/" + thumbnailKey(key));
         thumbnailRule.setBucket(config.getBucket());
-        thumbnailRule.setRule(String.format("imageMogr2/thumbnail/%sx%s>", 128, 128));
+        thumbnailRule.setRule("imageMogr2/thumbnail/128x128>/format/webp");
         rules.add(thumbnailRule);
 
         // 构造处理参数
@@ -93,6 +86,30 @@ public class CosManager {
      */
     public void deleteObject(String key) {
         cosClient.deleteObject(config.getBucket(), key);
+    }
+
+    public String thumbnailKey(String originalKey) {
+        return normalizeKey(originalKey) + ".thumbnail.webp";
+    }
+
+    /** Try every unique key; never let one failure skip the remaining objects. */
+    public List<String> cleanupObjects(String... keys) {
+        List<String> failed = new ArrayList<>();
+        java.util.Set<String> unique = new java.util.LinkedHashSet<>();
+        for (String key : keys) {
+            if (key != null && !key.isBlank()) {
+                unique.add(key);
+            }
+        }
+        for (String key : unique) {
+            try {
+                deleteObject(key);
+            } catch (RuntimeException exception) {
+                failed.add(key);
+                log.error("COS_CLEANUP_REQUIRED key={} failure={}", key, exception.getClass().getSimpleName());
+            }
+        }
+        return failed;
     }
 
     public String getObjectUrl(String key) {
@@ -114,6 +131,9 @@ public class CosManager {
         String host = config.getHost() == null ? "" : config.getHost().replaceAll("/+$", "");
         if (!host.isBlank() && keyOrUrl.startsWith(host + "/")) {
             return normalizeKey(keyOrUrl.substring(host.length() + 1));
+        }
+        if (keyOrUrl.contains("://")) {
+            return null;
         }
         return normalizeKey(keyOrUrl);
     }
