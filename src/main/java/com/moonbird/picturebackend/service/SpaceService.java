@@ -9,7 +9,7 @@ import com.baomidou.mybatisplus.spring.service.IService;
 import com.moonbird.picturebackend.model.entity.User;
 import com.moonbird.picturebackend.model.vo.SpaceVO;
 
-import javax.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletRequest;
 
 /**
  * @author admin

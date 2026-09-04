@@ -13,7 +13,7 @@ import com.moonbird.picturebackend.model.entity.User;
 import com.moonbird.picturebackend.model.vo.SpaceUserVO;
 import com.moonbird.picturebackend.model.vo.SpaceVO;
 
-import javax.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 
 /**

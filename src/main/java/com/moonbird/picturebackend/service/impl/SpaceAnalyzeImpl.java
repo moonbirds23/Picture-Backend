@@ -22,7 +22,7 @@ import com.moonbird.picturebackend.service.UserService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
-import javax.annotation.Resource;
+import jakarta.annotation.Resource;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -301,6 +301,5 @@ public class SpaceAnalyzeImpl extends ServiceImpl<SpaceMapper, Space>
                 ErrorCode.NO_AUTH_ERROR);
     }
 }
-
 
 

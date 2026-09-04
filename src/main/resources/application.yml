@@ -20,24 +20,13 @@ spring:
     username: ${DB_USERNAME:root}
     password: ${DB_PASSWORD:}
 
-  redis:
-    database: ${REDIS_DATABASE:0}
-    host: ${REDIS_HOST:localhost}
-    port: ${REDIS_PORT:6379}
-    password: ${REDIS_PASSWORD:}
-    connect-timeout: 5000
-
-knife4j:
-  enable: ${KNIFE4J_ENABLED:true}
-  openapi:
-    title: 接口文档
-    version: 1.0
-    group:
-      default:
-        group-name: 默认分组
-        api-rule: package
-        api-rule-resources:
-          - com.moonbird.picturebackend.controller
+  data:
+    redis:
+      database: ${REDIS_DATABASE:0}
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      connect-timeout: 5s
 
 aliYunAi:
   apiKey: ${ALIYUN_API_KEY:}
