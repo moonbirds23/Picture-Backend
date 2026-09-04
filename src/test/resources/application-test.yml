@@ -1,0 +1,12 @@
+spring:
+  flyway:
+    enabled: false
+  session:
+    store-type: none
+
+management:
+  health:
+    db:
+      enabled: false
+    redis:
+      enabled: false

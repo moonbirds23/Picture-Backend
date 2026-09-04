@@ -14,9 +14,9 @@ import java.io.Serializable;
 /**
  * 用户
  *
- * @TableName user
+ * @TableName core.app_user
  */
-@TableName(value = "user")
+@TableName(value = "core.app_user")
 @Data
 public class User implements Serializable {
     /**

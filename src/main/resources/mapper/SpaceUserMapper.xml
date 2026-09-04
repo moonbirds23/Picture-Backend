@@ -6,14 +6,14 @@
 
     <resultMap id="BaseResultMap" type="com.moonbird.picturebackend.model.entity.SpaceUser">
             <id property="id" column="id" />
-            <result property="spaceId" column="spaceId" />
-            <result property="userId" column="userId" />
-            <result property="spaceRole" column="spaceRole" />
-            <result property="createTime" column="createTime" />
-            <result property="updateTime" column="updateTime" />
+            <result property="spaceId" column="space_id" />
+            <result property="userId" column="user_id" />
+            <result property="spaceRole" column="space_role" />
+            <result property="createTime" column="create_time" />
+            <result property="updateTime" column="update_time" />
     </resultMap>
 
     <sql id="Base_Column_List">
-        id,spaceId,userId,spaceRole,createTime,updateTime
+        id,space_id,user_id,space_role,create_time,update_time
     </sql>
 </mapper>

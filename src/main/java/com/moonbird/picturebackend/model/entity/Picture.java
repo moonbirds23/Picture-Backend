@@ -12,9 +12,9 @@ import lombok.Data;
 /**
  * 图片
  *
- * @TableName picture
+ * @TableName core.picture
  */
-@TableName(value = "picture")
+@TableName(value = "core.picture")
 @Data
 public class Picture {
     /**

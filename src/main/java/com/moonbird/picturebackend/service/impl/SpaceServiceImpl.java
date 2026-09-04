@@ -90,11 +90,11 @@ public class SpaceServiceImpl extends ServiceImpl<SpaceMapper, Space>
 
         // 审核信息
         queryWrapper.eq(ObjUtil.isNotEmpty(id), "id", id);
-        queryWrapper.eq(ObjUtil.isNotEmpty(userId), "userId", userId);
-        queryWrapper.like(StrUtil.isNotBlank(spaceName), "spaceName", spaceName);
-        queryWrapper.eq(ObjUtil.isNotEmpty(spaceLevel), "spaceLevel", spaceLevel);
+        queryWrapper.eq(ObjUtil.isNotEmpty(userId), "user_id", userId);
+        queryWrapper.like(StrUtil.isNotBlank(spaceName), "space_name", spaceName);
+        queryWrapper.eq(ObjUtil.isNotEmpty(spaceLevel), "space_level", spaceLevel);
         // 排序
-        queryWrapper.orderBy(StrUtil.isNotEmpty(sortField), sortOrder.equals("ascend"), sortField);
+        queryWrapper.orderBy(StrUtil.isNotEmpty(sortField), sortOrder.equals("ascend"), StrUtil.toUnderlineCase(sortField));
         return queryWrapper;
     }
 
@@ -184,7 +184,7 @@ public class SpaceServiceImpl extends ServiceImpl<SpaceMapper, Space>
         // 3. 校验数据：大小、空间以及用户
         // 4. 防止用户多开空间：设置锁
         // 多开场景：同一个用户连续多次请求，不同线程中同时进行对这段代码的判断，同时判断exist存在，那么就会创建多个空间
-        String lock = String.valueOf(space.getId()).intern();
+        String lock = (userId + ":" + space.getSpaceType()).intern();
         synchronized (lock) {
             Long newSpaceId = transactionTemplate.execute(status -> {
                 // 查询是否存在
@@ -193,13 +193,13 @@ public class SpaceServiceImpl extends ServiceImpl<SpaceMapper, Space>
                         // 用户在创建该空间时，1.查询用户在数据库中是否存在该userId的空间 2.查询新创建的空间类型与已存在空间类型相同
                         // 如果满足上述条件 则说明用户同种空间类型创建了两个，则此次创建失败
                         .eq(Space::getUserId, userId)
-                        .eq(Space::getSpaceType, spaceAddRequest.getSpaceType())
+                        .eq(Space::getSpaceType, space.getSpaceType())
                         .exists();
                 ThrowUtils.throwIf(exists, ErrorCode.OPERATION_ERROR, "每个用户仅能有一个私有空间");
                 // 写入数据库
                 boolean result = this.save(space);
                 ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
-                if (SpaceTypeEnum.TEAM.getValue() == spaceAddRequest.getSpaceType()) {
+                if (SpaceTypeEnum.TEAM.getValue() == space.getSpaceType()) {
                     // 创建空间时如果该空间是团队空间，则关联新增团队成员记录
                     SpaceUser spaceUser = new SpaceUser();
                     spaceUser.setSpaceId(space.getId());
@@ -218,5 +218,3 @@ public class SpaceServiceImpl extends ServiceImpl<SpaceMapper, Space>
 
 
 }
-
-

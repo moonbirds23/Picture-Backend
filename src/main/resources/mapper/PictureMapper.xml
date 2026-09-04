@@ -6,43 +6,53 @@
 
     <resultMap id="BaseResultMap" type="com.moonbird.picturebackend.model.entity.Picture">
         <id property="id" column="id"/>
-        <result property="thumbnailUrl" column="thumbnailUrl"/>
-        <result property="spaceId" column="spaceId"/>
+        <result property="thumbnailUrl" column="thumbnail_url"/>
+        <result property="spaceId" column="space_id"/>
         <result property="url" column="url"/>
         <result property="name" column="name"/>
         <result property="introduction" column="introduction"/>
         <result property="category" column="category"/>
         <result property="tags" column="tags"/>
-        <result property="picSize" column="picSize"/>
-        <result property="picWidth" column="picWidth"/>
-        <result property="picHeight" column="picHeight"/>
-        <result property="picScale" column="picScale"/>
-        <result property="picFormat" column="picFormat"/>
-        <result property="userId" column="userId"/>
-        <result property="createTime" column="createTime"/>
-        <result property="editTime" column="editTime"/>
-        <result property="updateTime" column="updateTime"/>
-        <result property="isDelete" column="isDelete"/>
+        <result property="picSize" column="pic_size"/>
+        <result property="picWidth" column="pic_width"/>
+        <result property="picHeight" column="pic_height"/>
+        <result property="picScale" column="pic_scale"/>
+        <result property="picFormat" column="pic_format"/>
+        <result property="picColor" column="pic_color"/>
+        <result property="userId" column="user_id"/>
+        <result property="createTime" column="create_time"/>
+        <result property="editTime" column="edit_time"/>
+        <result property="updateTime" column="update_time"/>
+        <result property="isDelete" column="is_delete"/>
+        <result property="reviewStatus" column="review_status"/>
+        <result property="reviewMessage" column="review_message"/>
+        <result property="reviewerId" column="reviewer_id"/>
+        <result property="reviewTime" column="review_time"/>
     </resultMap>
 
     <sql id="Base_Column_List">
         id,
-        thumbnailUrl,
-        spaceId,
+        thumbnail_url,
+        space_id,
         url,
         name,
         introduction,
         category,
         tags,
-        picSize,
-        picWidth,
-        picHeight,
-        picScale,
-        picFormat,
-        userId,
-        createTime,
-        editTime,
-        updateTime,
-        isDelete
+        pic_size,
+        pic_width,
+        pic_height,
+        pic_scale,
+        pic_format,
+        pic_color,
+        user_id,
+        create_time,
+        edit_time,
+        update_time,
+        is_delete,
+        review_status,
+        review_message,
+        reviewer_id,
+        review_time
     </sql>
 </mapper>

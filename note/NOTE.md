@@ -1,5 +1,7 @@
 # 01250520 Picture-Backend
 
+> 历史学习笔记：以下 Java 8、Spring Boot 2、MySQL 和 Knife4j 配置只记录早期实现，不能作为当前运行说明。当前项目使用 Java 21、Spring Boot 3.5、PostgreSQL 与 Flyway，实际配置以 `pom.xml` 和 `src/main/resources/application.yml` 为准。
+
 环境准备：
 
 * MySQL推荐使用 8.x 版本，或者 5.7 版本

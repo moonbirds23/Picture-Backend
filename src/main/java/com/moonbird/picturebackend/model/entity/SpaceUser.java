@@ -8,9 +8,9 @@ import lombok.Data;
 
 /**
  * 空间用户关联
- * @TableName space_user
+ * @TableName core.space_user
  */
-@TableName(value ="space_user")
+@TableName(value = "core.space_user")
 @Data
 public class SpaceUser {
     /**

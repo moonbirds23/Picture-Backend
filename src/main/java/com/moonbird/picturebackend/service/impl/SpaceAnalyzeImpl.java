@@ -47,10 +47,10 @@ public class SpaceAnalyzeImpl extends ServiceImpl<SpaceMapper, Space>
             // 对所有空间或公共图库查询
             ThrowUtils.throwIf(!userService.isAdmin(loginUser), ErrorCode.NO_AUTH_ERROR, "非管理员权限，无法访问");
             QueryWrapper<Picture> queryWrapper = new QueryWrapper<>();
-            queryWrapper.select("picSize");
+            queryWrapper.select("pic_size");
             // 对公共图库进行其他wrapper
             if (!spaceAnalyzeRequest.isQueryAll()) {
-                queryWrapper.isNull("spaceId");
+                queryWrapper.isNull("space_id");
             }
             // 对该wrapper进行查询
             List<Object> pictureObjList = pictureService.getBaseMapper().selectObjs(queryWrapper);
@@ -106,7 +106,7 @@ public class SpaceAnalyzeImpl extends ServiceImpl<SpaceMapper, Space>
 //        GROUP BY category;
         queryWrapper.select("category As category",
                         "COUNT(*) AS count",
-                        "SUM(picSize) AS totalSize")
+                        "SUM(pic_size) AS total_size")
                 .groupBy("category");
 
         return pictureService.getBaseMapper().selectMaps(queryWrapper)
@@ -114,7 +114,7 @@ public class SpaceAnalyzeImpl extends ServiceImpl<SpaceMapper, Space>
                 .map(result -> {
                     String category = result.get("category") != null ? result.get("category").toString() : "未分类";
                     Long count = ((Number) result.get("count")).longValue();
-                    Long totalSize = ((Number) result.get("totalSize")).longValue();
+                    Long totalSize = ((Number) result.get("total_size")).longValue();
                     return new SpaceCategoryAnalyzeResponse(category, count, totalSize);
                 }).collect(Collectors.toList());
     }
@@ -162,7 +162,7 @@ public class SpaceAnalyzeImpl extends ServiceImpl<SpaceMapper, Space>
         fillAnalyzeQueryWrapper(spaceSizeAnalyzeRequest, queryWrapper);
 
         // 查询所有符合条件的图片大小
-        queryWrapper.select("picSize");
+        queryWrapper.select("pic_size");
         List<Long> picSizes = pictureService.getBaseMapper().selectObjs(queryWrapper)
                 .stream()
                 .map(size -> ((Number) size).longValue())
@@ -192,19 +192,19 @@ public class SpaceAnalyzeImpl extends ServiceImpl<SpaceMapper, Space>
         QueryWrapper<Picture> queryWrapper = new QueryWrapper<>();
         fillAnalyzeQueryWrapper(spaceUserAnalyzeRequest, queryWrapper);
         Long userId = spaceUserAnalyzeRequest.getUserId();
-        queryWrapper.eq(ObjUtil.isNotNull(userId), "userId", userId);
+        queryWrapper.eq(ObjUtil.isNotNull(userId), "user_id", userId);
 
         String timeDimension = spaceUserAnalyzeRequest.getTimeDimension();
         switch (timeDimension) {
             // 将数据库中的创建图片日期按照以下三种方式进行分类，使得不同的时间也能有统一的度量
             case "day":
-                queryWrapper.select("DATE_FORMAT(createTime, '%Y-%m-%d') AS period", "COUNT(*) AS count");
+                queryWrapper.select("TO_CHAR(create_time, 'YYYY-MM-DD') AS period", "COUNT(*) AS count");
                 break;
             case "week":
-                queryWrapper.select("YEARWEEK(createTime) AS period", "COUNT(*) AS count");
+                queryWrapper.select("TO_CHAR(create_time, 'IYYY-IW') AS period", "COUNT(*) AS count");
                 break;
             case "month":
-                queryWrapper.select("DATE_FORMAT(createTime, '%Y-%m') AS period", "COUNT(*) AS count");
+                queryWrapper.select("TO_CHAR(create_time, 'YYYY-MM') AS period", "COUNT(*) AS count");
                 break;
             default:
                 throw new BusinessException(ErrorCode.PARAMS_ERROR, "不支持的时间维度");
@@ -231,8 +231,8 @@ public class SpaceAnalyzeImpl extends ServiceImpl<SpaceMapper, Space>
 
         // 设置查询结果结构
         QueryWrapper<Space> queryWrapper = new QueryWrapper<>();
-        queryWrapper.select("id", "spaceName", "userId", "totalSize")
-                .orderByDesc("totalSize")
+        queryWrapper.select("id", "space_name", "user_id", "total_size")
+                .orderByDesc("total_size")
                 .last("LIMIT " + spaceRankAnalyzeRequest.getTopN());
 
         // 返回
@@ -285,12 +285,12 @@ public class SpaceAnalyzeImpl extends ServiceImpl<SpaceMapper, Space>
             return;
         }
         if (spaceAnalyzeRequest.isQueryPublic()) {
-            queryWrapper.isNull("spaceId");
+            queryWrapper.isNull("space_id");
             return;
         }
         Long spaceId = spaceAnalyzeRequest.getSpaceId();
         if (spaceId != null) {
-            queryWrapper.eq("spaceId", spaceId);
+            queryWrapper.eq("space_id", spaceId);
             return;
         }
         throw new BusinessException(ErrorCode.PARAMS_ERROR, "未指定查询范围");
@@ -301,5 +301,4 @@ public class SpaceAnalyzeImpl extends ServiceImpl<SpaceMapper, Space>
                 ErrorCode.NO_AUTH_ERROR);
     }
 }
-
 

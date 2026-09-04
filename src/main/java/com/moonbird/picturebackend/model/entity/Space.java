@@ -12,9 +12,9 @@ import lombok.Data;
 /**
  * 空间
  *
- * @TableName space
+ * @TableName core.space
  */
-@TableName(value = "space")
+@TableName(value = "core.space")
 @Data
 public class Space {
     /**
