@@ -94,7 +94,7 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         }
         ThrowUtils.throwIf(loginUser == null, ErrorCode.NO_AUTH_ERROR);
         // 判断是否上传为私人空间，以及判断是否是空间拥有者上传
-        Long spaceId = pictureUploadRequest.getSpaceId();
+        Long spaceId = pictureUploadRequest == null ? null : pictureUploadRequest.getSpaceId();
         if (spaceId != null) {
             Space space = spaceService.getById(spaceId);
             ThrowUtils.throwIf(space == null, ErrorCode.NO_AUTH_ERROR, "该空间不存在");
@@ -116,8 +116,9 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
             pictureId = pictureUploadRequest.getId();
         }
         // 如果是更新图片，需要校验图片是否存在
+        Picture oldPicture = null;
         if (pictureId != null) {
-            Picture oldPicture = this.getById(pictureId);
+            oldPicture = this.getById(pictureId);
             ThrowUtils.throwIf(oldPicture == null, ErrorCode.NOT_FOUND_ERROR);
             // 仅限本人或管理员编辑
 //            if (oldPicture.getUserId().equals(pictureId) && !userService.isAdmin(loginUser)) {
@@ -151,6 +152,17 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         }
         UploadPictureResult uploadPictureResult = pictureUploadTemplate.uploadPicture(inputSource, uploadPathPrefix);
 
+        Picture duplicate = this.lambdaQuery()
+                .eq(Picture::getOwnerUserId, loginUser.getId())
+                .eq(Picture::getPicHash, uploadPictureResult.getPicHash())
+                .ne(pictureId != null, Picture::getId, pictureId)
+                .isNull(Picture::getDeletedAt)
+                .one();
+        if (duplicate != null) {
+            cleanupUploadedObjects(uploadPictureResult);
+            return PictureVO.objToVo(duplicate);
+        }
+
         // 设置要入库的图片信息
         Picture picture = new Picture();
         // 补充设置空间Id
@@ -171,6 +183,14 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         picture.setPicFormat(uploadPictureResult.getPicFormat());
         picture.setPicColor(uploadPictureResult.getPicColor());
         picture.setUserId(loginUser.getId());
+        picture.setOwnerUserId(loginUser.getId());
+        picture.setObjectKey(uploadPictureResult.getObjectKey());
+        picture.setThumbnailObjectKey(uploadPictureResult.getThumbnailObjectKey());
+        picture.setPicHash(uploadPictureResult.getPicHash());
+        picture.setSourceType(inputSource instanceof String ? "URL_IMPORT" : "UPLOAD");
+        picture.setStorageLocation("MAIN");
+        picture.setVisibility("PRIVATE");
+        picture.setReviewState("NOT_SUBMITTED");
         // 补充审核信息
         this.fillReviewParams(picture, loginUser);
         // 如果 pictureId 不为空，表示更新，否则是新增
@@ -181,19 +201,30 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         }
         // 开启事务：操作两张表：picture和space
         Long finalSpaceId = spaceId;
-        transactionTemplate.execute(status -> {
-            boolean result = this.saveOrUpdate(picture);
-            ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "图片上传失败");
-            if (finalSpaceId != null) {
-                boolean update = spaceService.lambdaUpdate()
-                        .eq(Space::getId, finalSpaceId)
-                        .setSql("total_size = total_size + " + picture.getPicSize())
-                        .setSql("total_count = total_count + 1")
-                        .update();
-                ThrowUtils.throwIf(!update, ErrorCode.OPERATION_ERROR, "额度更新失败");
-            }
-            return picture;
-        });
+        try {
+            boolean isNewPicture = pictureId == null;
+            transactionTemplate.execute(status -> {
+                boolean result = this.saveOrUpdate(picture);
+                ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "图片上传失败");
+                if (finalSpaceId != null && isNewPicture) {
+                    boolean update = spaceService.lambdaUpdate()
+                            .eq(Space::getId, finalSpaceId)
+                            .setSql("total_size = total_size + " + picture.getPicSize())
+                            .setSql("total_count = total_count + 1")
+                            .setSql("total_size_bytes = total_size_bytes + " + picture.getPicSize())
+                            .setSql("total_picture_count = total_picture_count + 1")
+                            .update();
+                    ThrowUtils.throwIf(!update, ErrorCode.OPERATION_ERROR, "额度更新失败");
+                }
+                return picture;
+            });
+        } catch (RuntimeException e) {
+            cleanupUploadedObjects(uploadPictureResult);
+            throw e;
+        }
+        if (oldPicture != null) {
+            this.clearPicture(oldPicture);
+        }
         return PictureVO.objToVo(picture);
     }
 
@@ -369,17 +400,13 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
      */
     @Override
     public void fillReviewParams(Picture picture, User loginUser) {
-        //判断用户身份
-        if (userService.isAdmin(loginUser)) {
-            // 管理员自动过审
-            picture.setReviewerId(loginUser.getId());
-            picture.setReviewStatus(PictureReviewStatusEnum.PASS.getValue());
-            picture.setReviewMessage("管理员自动过审");
-            picture.setReviewTime(new Date());
-        } else {
-            // 用户设置为待审核
-            picture.setReviewStatus(PictureReviewStatusEnum.REVIEWING.getValue());
-        }
+        // Every upload starts private and enters review only after an explicit publish request.
+        picture.setReviewStatus(PictureReviewStatusEnum.REVIEWING.getValue());
+        picture.setReviewState("NOT_SUBMITTED");
+        picture.setVisibility("PRIVATE");
+        picture.setReviewerId(null);
+        picture.setReviewMessage(null);
+        picture.setReviewTime(null);
     }
 
     @Override
@@ -448,19 +475,35 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
     @Override
     public void clearPicture(Picture oldPicture) {
         // 判断该图片是否被多条记录使用
-        String pictureUrl = oldPicture.getUrl();
-        String ThumbnailUrl = oldPicture.getThumbnailUrl();
+        String objectKey = StrUtil.blankToDefault(oldPicture.getObjectKey(),
+                cosManager.resolveObjectKey(oldPicture.getUrl()));
+        String thumbnailObjectKey = StrUtil.blankToDefault(oldPicture.getThumbnailObjectKey(),
+                cosManager.resolveObjectKey(oldPicture.getThumbnailUrl()));
         Long count = this.lambdaQuery()
-                .eq(Picture::getUrl, pictureUrl)
+                .eq(Picture::getObjectKey, objectKey)
                 .count();
         // 有不止一条记录用到了该图片，不进行删除
         if (count > 1) {
             return;
         }
         // 这里的Url不完全等于key,因为url包括了域名，实际上只需要提交key
-        cosManager.deleteObject(pictureUrl);
-        if (StrUtil.isNotBlank(ThumbnailUrl)) {
-            cosManager.deleteObject(ThumbnailUrl);
+        cosManager.deleteObject(objectKey);
+        if (StrUtil.isNotBlank(thumbnailObjectKey)) {
+            cosManager.deleteObject(thumbnailObjectKey);
+        }
+    }
+
+    private void cleanupUploadedObjects(UploadPictureResult uploadResult) {
+        try {
+            if (StrUtil.isNotBlank(uploadResult.getObjectKey())) {
+                cosManager.deleteObject(uploadResult.getObjectKey());
+            }
+            if (StrUtil.isNotBlank(uploadResult.getThumbnailObjectKey())) {
+                cosManager.deleteObject(uploadResult.getThumbnailObjectKey());
+            }
+        } catch (Exception cleanupException) {
+            log.warn("Failed to compensate uploaded COS objects, objectKey={}",
+                    uploadResult.getObjectKey(), cleanupException);
         }
     }
 

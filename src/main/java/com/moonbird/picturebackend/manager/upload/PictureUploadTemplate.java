@@ -5,7 +5,6 @@ import cn.hutool.core.date.DateUtil;
 import cn.hutool.core.io.FileUtil;
 import cn.hutool.core.util.NumberUtil;
 import cn.hutool.core.util.RandomUtil;
-import com.moonbird.picturebackend.config.CosClientConfig;
 import com.moonbird.picturebackend.exception.BusinessException;
 import com.moonbird.picturebackend.exception.ErrorCode;
 import com.moonbird.picturebackend.manager.CosManager;
@@ -19,6 +18,9 @@ import org.springframework.web.multipart.MultipartFile;
 
 import jakarta.annotation.Resource;
 import java.io.File;
+import java.io.FileInputStream;
+import java.security.MessageDigest;
+import java.util.HexFormat;
 import java.util.Date;
 import java.util.List;
 
@@ -27,9 +29,6 @@ public abstract class PictureUploadTemplate {
 
     @Resource
     private CosManager cosManager;
-
-    @Resource
-    private CosClientConfig cosClientConfig;
 
     /**
      * 模板方法 ：定义上传流程
@@ -46,16 +45,17 @@ public abstract class PictureUploadTemplate {
         String uploadFilename = String.format("%s_%s.%s", DateUtil.formatDate(new Date()), uuid,
                 FileUtil.getSuffix(originFilename));
         // 将文件路径和该新文件名称进行凭借获得该文件的绝对路径地址
-        String uploadPath = String.format("/%s/%s", uploadPathPrefix, uploadFilename);
+        String uploadPath = String.format("%s/%s", uploadPathPrefix, uploadFilename);
         // 先定义临时空文件
         File file = null;
         try {
             // 创建临时文件
-            file = File.createTempFile(uploadPath, null);
+            file = File.createTempFile("picture-upload-", "." + FileUtil.getSuffix(originFilename));
             //todo 3.将该文件替换临时文件
             processFile(inputSource, file);
             // 传入路径地址和文件图片：上传图片
             // 并且分析图片的详细信息
+            String picHash = sha256(file);
             PutObjectResult putObjectResult = cosManager.putPictureObject(uploadPath, file);
             // 获取图片基本信息工具 imageInfo
             ImageInfo imageInfo = putObjectResult.getCiUploadResult().getOriginalInfo().getImageInfo();
@@ -63,12 +63,12 @@ public abstract class PictureUploadTemplate {
             ProcessResults processResults = putObjectResult.getCiUploadResult().getProcessResults();
             List<CIObject> objectList = processResults.getObjectList();
             // 0是压缩图， 1是缩略图
-            if (CollUtil.isNotEmpty(objectList)) {
+            if (CollUtil.isNotEmpty(objectList) && objectList.size() >= 2) {
                 CIObject compressedCiObject = objectList.get(0);
                 CIObject thumbailCiObject = objectList.get(1);
-                return bulidresult(originFilename, compressedCiObject, thumbailCiObject, imageInfo);
+                return buildResult(originFilename, compressedCiObject, thumbailCiObject, imageInfo, picHash);
             }
-            return bulidresult(imageInfo, originFilename, file, uploadPath);
+            return buildResult(imageInfo, originFilename, file, uploadPath, picHash);
         } catch (Exception e) {
             log.error("图片上传到对象存储失败", e);
             throw new BusinessException(ErrorCode.SYSTEM_ERROR, "上传失败");
@@ -77,7 +77,8 @@ public abstract class PictureUploadTemplate {
         }
     }
 
-    private UploadPictureResult bulidresult(String originFilename, CIObject compressedCiObject, CIObject thumbailCiObject, ImageInfo imageInfo) {
+    private UploadPictureResult buildResult(String originFilename, CIObject compressedCiObject, CIObject thumbailCiObject,
+                                            ImageInfo imageInfo, String picHash) {
         UploadPictureResult uploadPictureResult = new UploadPictureResult();
 
         int picWidth = compressedCiObject.getWidth();
@@ -90,8 +91,13 @@ public abstract class PictureUploadTemplate {
         uploadPictureResult.setPicScale(picScale);
         uploadPictureResult.setPicFormat(compressedCiObject.getFormat());
         uploadPictureResult.setPicSize(compressedCiObject.getSize().longValue());
-        uploadPictureResult.setUrl(cosClientConfig.getHost() + "/" + compressedCiObject.getKey());
-        uploadPictureResult.setThumbnailUrl(cosClientConfig.getHost() + "/" + thumbailCiObject.getKey());
+        String objectKey = cosManager.normalizeKey(compressedCiObject.getKey());
+        String thumbnailObjectKey = cosManager.normalizeKey(thumbailCiObject.getKey());
+        uploadPictureResult.setObjectKey(objectKey);
+        uploadPictureResult.setThumbnailObjectKey(thumbnailObjectKey);
+        uploadPictureResult.setUrl(cosManager.getObjectUrl(objectKey));
+        uploadPictureResult.setThumbnailUrl(cosManager.getObjectUrl(thumbnailObjectKey));
+        uploadPictureResult.setPicHash(picHash);
         uploadPictureResult.setPicColor(imageInfo.getAve());
 
         // 返回
@@ -116,7 +122,8 @@ public abstract class PictureUploadTemplate {
     /**
      * 封装返回结果
      */
-    private UploadPictureResult bulidresult(ImageInfo imageInfo, String originFilename, File file, String uploadPath) {
+    private UploadPictureResult buildResult(ImageInfo imageInfo, String originFilename, File file, String uploadPath,
+                                            String picHash) {
 
         UploadPictureResult uploadPictureResult = new UploadPictureResult();
         int picWidth = imageInfo.getWidth();
@@ -129,11 +136,26 @@ public abstract class PictureUploadTemplate {
         uploadPictureResult.setPicScale(picScale);
         uploadPictureResult.setPicFormat(imageInfo.getFormat());
         uploadPictureResult.setPicSize(FileUtil.size(file));
-        uploadPictureResult.setUrl(cosClientConfig.getHost() + "/" + uploadPath);
+        String objectKey = cosManager.normalizeKey(uploadPath);
+        uploadPictureResult.setObjectKey(objectKey);
+        uploadPictureResult.setUrl(cosManager.getObjectUrl(objectKey));
+        uploadPictureResult.setPicHash(picHash);
         uploadPictureResult.setPicColor(imageInfo.getAve());
 
         // 返回
         return uploadPictureResult;
+    }
+
+    private String sha256(File file) throws Exception {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        try (FileInputStream input = new FileInputStream(file)) {
+            byte[] buffer = new byte[8192];
+            int read;
+            while ((read = input.read(buffer)) >= 0) {
+                digest.update(buffer, 0, read);
+            }
+        }
+        return HexFormat.of().formatHex(digest.digest());
     }
 
     /**

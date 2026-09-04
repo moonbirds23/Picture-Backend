@@ -95,4 +95,27 @@ public class CosManager {
         cosClient.deleteObject(config.getBucket(), key);
     }
 
+    public String getObjectUrl(String key) {
+        if (key == null || key.isBlank()) {
+            return null;
+        }
+        String host = config.getHost() == null ? "" : config.getHost().replaceAll("/+$", "");
+        return host + "/" + normalizeKey(key);
+    }
+
+    public String normalizeKey(String key) {
+        return key == null ? null : key.replaceFirst("^/+", "");
+    }
+
+    public String resolveObjectKey(String keyOrUrl) {
+        if (keyOrUrl == null || keyOrUrl.isBlank()) {
+            return null;
+        }
+        String host = config.getHost() == null ? "" : config.getHost().replaceAll("/+$", "");
+        if (!host.isBlank() && keyOrUrl.startsWith(host + "/")) {
+            return normalizeKey(keyOrUrl.substring(host.length() + 1));
+        }
+        return normalizeKey(keyOrUrl);
+    }
+
 }

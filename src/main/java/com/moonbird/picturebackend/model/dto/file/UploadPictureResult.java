@@ -51,4 +51,12 @@ public class UploadPictureResult {
      */
     private String picColor;
 
+    /** COS keys are persisted; URLs are derived only for legacy responses. */
+    private String objectKey;
+
+    private String thumbnailObjectKey;
+
+    /** SHA-256 of the original uploaded bytes. */
+    private String picHash;
+
 }
