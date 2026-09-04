@@ -1,7 +1,7 @@
 package com.moonbird.picturebackend.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
-import com.baomidou.mybatisplus.extension.service.IService;
+import com.baomidou.mybatisplus.spring.service.IService;
 import com.moonbird.picturebackend.model.dto.space.analyze.*;
 import com.moonbird.picturebackend.model.entity.Picture;
 import com.moonbird.picturebackend.model.entity.Space;

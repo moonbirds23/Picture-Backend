@@ -3,7 +3,7 @@ package com.moonbird.picturebackend.service;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.moonbird.picturebackend.model.dto.user.UserQueryRequest;
 import com.moonbird.picturebackend.model.entity.User;
-import com.baomidou.mybatisplus.extension.service.IService;
+import com.baomidou.mybatisplus.spring.service.IService;
 import com.moonbird.picturebackend.model.vo.LoginUserVO;
 import com.moonbird.picturebackend.model.vo.UserVO;
 

@@ -40,7 +40,6 @@ import com.moonbird.picturebackend.service.PictureService;
 import com.moonbird.picturebackend.service.SpaceService;
 import com.moonbird.picturebackend.service.UserService;
 import lombok.extern.slf4j.Slf4j;
-import net.bytebuddy.implementation.bytecode.Throw;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.StringRedisTemplate;

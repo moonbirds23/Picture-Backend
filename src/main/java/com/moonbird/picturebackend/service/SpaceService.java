@@ -5,7 +5,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.moonbird.picturebackend.model.dto.space.SpaceAddRequest;
 import com.moonbird.picturebackend.model.dto.space.SpaceQueryRequest;
 import com.moonbird.picturebackend.model.entity.Space;
-import com.baomidou.mybatisplus.extension.service.IService;
+import com.baomidou.mybatisplus.spring.service.IService;
 import com.moonbird.picturebackend.model.entity.User;
 import com.moonbird.picturebackend.model.vo.SpaceVO;
 

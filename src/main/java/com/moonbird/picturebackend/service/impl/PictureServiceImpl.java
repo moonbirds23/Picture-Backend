@@ -7,7 +7,7 @@ import cn.hutool.core.util.StrUtil;
 import cn.hutool.json.JSONUtil;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import com.moonbird.picturebackend.api.aliyunai.model.CreateOutPaintingTaskRequest;
 import com.moonbird.picturebackend.api.aliyunai.model.CreateOutPaintingTaskResponse;
 import com.moonbird.picturebackend.exception.BusinessException;
@@ -676,7 +676,6 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         }
     }
 }
-
 
 
 

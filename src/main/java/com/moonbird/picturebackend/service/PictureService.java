@@ -6,7 +6,7 @@ import com.moonbird.picturebackend.api.aliyunai.model.CreateOutPaintingTaskReque
 import com.moonbird.picturebackend.api.aliyunai.model.CreateOutPaintingTaskResponse;
 import com.moonbird.picturebackend.model.dto.picture.*;
 import com.moonbird.picturebackend.model.entity.Picture;
-import com.baomidou.mybatisplus.extension.service.IService;
+import com.baomidou.mybatisplus.spring.service.IService;
 import com.moonbird.picturebackend.model.entity.User;
 import com.moonbird.picturebackend.model.vo.PictureVO;
 

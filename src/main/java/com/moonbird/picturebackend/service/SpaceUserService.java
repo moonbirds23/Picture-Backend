@@ -8,7 +8,7 @@ import com.moonbird.picturebackend.model.dto.spaceUser.SpaceUserAddRequest;
 import com.moonbird.picturebackend.model.dto.spaceUser.SpaceUserQueryRequest;
 import com.moonbird.picturebackend.model.entity.Space;
 import com.moonbird.picturebackend.model.entity.SpaceUser;
-import com.baomidou.mybatisplus.extension.service.IService;
+import com.baomidou.mybatisplus.spring.service.IService;
 import com.moonbird.picturebackend.model.entity.User;
 import com.moonbird.picturebackend.model.vo.SpaceUserVO;
 import com.moonbird.picturebackend.model.vo.SpaceVO;
