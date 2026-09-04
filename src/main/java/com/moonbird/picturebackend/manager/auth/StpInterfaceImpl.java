@@ -23,7 +23,6 @@ import com.moonbird.picturebackend.service.SpaceService;
 import com.moonbird.picturebackend.service.SpaceUserService;
 import com.moonbird.picturebackend.service.UserService;
 
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
@@ -167,8 +166,12 @@ public class StpInterfaceImpl implements StpInterface {
         return new ArrayList<>();
     }
 
-    @Value("${server.servlet.context-path}")
-    private String contextPath;
+    /**
+     * Controllers now declare the public prefix explicitly (no global servlet
+     * context-path), so the resource module is the first path segment after
+     * this fixed prefix.
+     */
+    private static final String PUBLIC_API_PREFIX = "/api/v1/";
 
     /**
      * 从请求中获取上下文对象
@@ -196,7 +199,9 @@ public class StpInterfaceImpl implements StpInterface {
         Long id = authRequest.getId();
         if (ObjUtil.isNotNull(id)) {
             String requestUri = request.getRequestURI();
-            String partUri = requestUri.replace(contextPath + "/", "");
+            String partUri = requestUri.startsWith(PUBLIC_API_PREFIX)
+                    ? requestUri.substring(PUBLIC_API_PREFIX.length())
+                    : requestUri.replaceFirst("^/+", "");
             String moduleName = StrUtil.subBefore(partUri, "/", false);
             switch (moduleName) {
                 case "picture":

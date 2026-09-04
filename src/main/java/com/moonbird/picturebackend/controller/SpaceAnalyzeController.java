@@ -21,7 +21,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 
 @RestController
-@RequestMapping("/space/analyze")
+@RequestMapping("/api/v1/space/analyze")
 public class SpaceAnalyzeController {
 
     @Resource

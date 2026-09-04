@@ -12,7 +12,7 @@ import org.springframework.web.bind.annotation.RestController;
  * @Date 2025/5/20 20:47
  **/
 @RestController
-@RequestMapping("/")
+@RequestMapping("/api/v1")
 public class MainController {
     /**
      * 健康检查

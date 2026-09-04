@@ -32,7 +32,7 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 
-@RequestMapping("/space")
+@RequestMapping("/api/v1/space")
 @RestController
 @Slf4j
 public class SpaceController {

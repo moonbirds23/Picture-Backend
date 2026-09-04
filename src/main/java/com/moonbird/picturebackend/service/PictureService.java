@@ -69,15 +69,6 @@ public interface PictureService extends IService<Picture> {
     public void validPicture(Picture picture);
 
     /**
-     * 图片审核
-     *
-     * @param pictureReviewRequest 审核内容
-     * @param loginUser            审核人员
-     */
-    public void doPictureReview(PictureReviewRequest pictureReviewRequest, User loginUser);
-
-
-    /**
      * 上传图片审核前数据填写
      * 管理员：自动过审（审核人，审核信息，审核时间，审核状态）
      * 用户：待审核（审核状态）

@@ -28,7 +28,7 @@ import java.util.List;
  * @Date 2025/5/22 14:08
  **/
 @RestController
-@RequestMapping("/user")
+@RequestMapping("/api/v1/user")
 public class UserController {
 
     //Resource 与 Autowired 的区别

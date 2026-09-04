@@ -4,6 +4,10 @@ spring:
   session:
     store-type: none
 
+internal:
+  service:
+    token: test-internal-token
+
 management:
   health:
     db:

@@ -62,7 +62,7 @@ import java.util.stream.Collectors;
  * @Desc
  * @Date 2025/5/26 20:52
  **/
-@RequestMapping("/picture")
+@RequestMapping("/api/v1/picture")
 @RestController
 @Slf4j
 public class PictureController {
@@ -336,16 +336,6 @@ public class PictureController {
         pictureTagCategory.setTagList(tagList);
         pictureTagCategory.setCategoryList(categoryList);
         return ResultUtils.success(pictureTagCategory);
-    }
-
-    @PostMapping("/review")
-    @AuthCheck(mustRole = UserConstant.ADMIN_ROLE)
-    public BaseResponse<Boolean> doPictureReview(@RequestBody PictureReviewRequest pictureReviewRequest,
-                                                 HttpServletRequest request) {
-        ThrowUtils.throwIf(pictureReviewRequest == null, ErrorCode.PARAMS_ERROR);
-        User loginUser = userService.getLoginUser(request);
-        pictureService.doPictureReview(pictureReviewRequest, loginUser);
-        return ResultUtils.success(true);
     }
 
     /**

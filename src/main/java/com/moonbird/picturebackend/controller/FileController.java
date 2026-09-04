@@ -26,7 +26,7 @@ import java.io.IOException;
  **/
 @Slf4j
 @RestController
-@RequestMapping("/file")
+@RequestMapping("/api/v1/file")
 
 public class FileController {
 

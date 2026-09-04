@@ -1,7 +1,6 @@
 server:
   port: ${SERVER_PORT:8123}
   servlet:
-    context-path: /api/v1
     session:
       cookie:
         max-age: 25920000
@@ -35,6 +34,10 @@ spring:
       port: ${REDIS_PORT:6379}
       password: ${REDIS_PASSWORD:}
       connect-timeout: 5s
+
+internal:
+  service:
+    token: ${INTERNAL_SERVICE_TOKEN:}
 
 aliYunAi:
   apiKey: ${ALIYUN_API_KEY:}

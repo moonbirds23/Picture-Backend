@@ -28,7 +28,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 
 
-@RequestMapping("/spaceUser")
+@RequestMapping("/api/v1/spaceUser")
 @RestController
 @Slf4j
 public class SpaceUserController {

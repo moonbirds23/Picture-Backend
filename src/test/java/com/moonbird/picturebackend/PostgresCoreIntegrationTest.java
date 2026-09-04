@@ -2,6 +2,8 @@ package com.moonbird.picturebackend;
 
 import cn.dev33.satoken.dao.SaTokenDao;
 import cn.dev33.satoken.dao.SaTokenDaoDefaultImpl;
+import com.moonbird.picturebackend.exception.BusinessException;
+import com.moonbird.picturebackend.exception.ErrorCode;
 import com.moonbird.picturebackend.mapper.PictureMapper;
 import com.moonbird.picturebackend.mapper.SpaceUserMapper;
 import com.moonbird.picturebackend.manager.auth.StpKit;
@@ -16,8 +18,10 @@ import com.moonbird.picturebackend.model.entity.Picture;
 import com.moonbird.picturebackend.model.entity.Space;
 import com.moonbird.picturebackend.model.entity.SpaceUser;
 import com.moonbird.picturebackend.model.entity.User;
-import com.moonbird.picturebackend.service.SpaceAnalyzeService;
+import com.moonbird.picturebackend.model.enums.PictureReviewStatusEnum;
+import com.moonbird.picturebackend.service.PictureLifecycleService;
 import com.moonbird.picturebackend.service.PictureService;
+import com.moonbird.picturebackend.service.SpaceAnalyzeService;
 import com.moonbird.picturebackend.service.SpaceService;
 import com.moonbird.picturebackend.service.UserService;
 import com.qcloud.cos.COSClient;
@@ -30,19 +34,25 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.transaction.annotation.Transactional;
 
 import jakarta.annotation.Resource;
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -90,7 +100,13 @@ class PostgresCoreIntegrationTest {
     private PictureService pictureService;
 
     @Resource
+    private PictureLifecycleService pictureLifecycleService;
+
+    @Resource
     private SpaceUserMapper spaceUserMapper;
+
+    @Resource
+    private JdbcTemplate jdbcTemplate;
 
     @Test
     void migratesCoreSchemaAndSupportsCoreMapperRoundTrip() throws Exception {
@@ -105,7 +121,7 @@ class PostgresCoreIntegrationTest {
         assertThat(user.getStatus()).isEqualTo("ACTIVE");
 
         try {
-            mockMvc.perform(post("/user/login")
+            mockMvc.perform(post("/api/v1/user/login")
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
                                     {"userAccount":"%s","userPassword":"stage-b-password"}
@@ -191,8 +207,7 @@ class PostgresCoreIntegrationTest {
         upload.setPicHeight(8);
         upload.setPicScale(1D);
         upload.setPicFormat("webp");
-        when(filePictureUpload.uploadPicture(org.mockito.ArgumentMatchers.any(), anyString()))
-                .thenReturn(upload);
+        when(filePictureUpload.uploadPicture(any(), anyString())).thenReturn(upload);
 
         PictureUploadRequest request = new PictureUploadRequest();
         MockMultipartFile multipartFile = new MockMultipartFile(
@@ -208,5 +223,274 @@ class PostgresCoreIntegrationTest {
         assertThat(persisted.getVisibility()).isEqualTo("PRIVATE");
         assertThat(persisted.getReviewState()).isEqualTo("NOT_SUBMITTED");
         verify(cosClient, times(2)).deleteObject(anyString(), anyString());
+    }
+
+    // ------------------------------------------------------------------
+    // Stage C: lifecycle state machine, review history, favorites,
+    // public gallery and internal generated-picture persistence.
+    // ------------------------------------------------------------------
+
+    @Test
+    void publishOnlyByOwnerAndOnlyFromNotSubmittedOrRejected() {
+        User owner = register("c3pub-owner");
+        User other = register("c3pub-other");
+        Picture picture = insertPicture(owner.getId(), "PRIVATE", "NOT_SUBMITTED", "pub-owner");
+
+        Picture published = pictureLifecycleService.publish(picture.getId(), owner);
+        assertThat(published.getVisibility()).isEqualTo("PUBLIC");
+        assertThat(published.getReviewState()).isEqualTo("PENDING");
+
+        // Non-owner cannot publish and cannot distinguish it from a missing resource.
+        assertThatThrownBy(() -> pictureLifecycleService.publish(picture.getId(), other))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getCode()).isEqualTo(ErrorCode.NOT_FOUND_ERROR.getCode()));
+
+        // Already PENDING cannot be published again.
+        assertThatThrownBy(() -> pictureLifecycleService.publish(picture.getId(), owner))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getCode()).isEqualTo(ErrorCode.CONFLICT_ERROR.getCode()));
+    }
+
+    @Test
+    void reviewIsAdminOnlyPendingOnlyAndWritesImmutableHistory() {
+        User admin = register("c3rev-admin");
+        promoteAdmin(admin);
+        User normal = register("c3rev-normal");
+        Picture picture = insertPicture(normal.getId(), "PUBLIC", "PENDING", "rev-picture");
+
+        // Normal user cannot review.
+        assertThatThrownBy(() -> pictureLifecycleService.review(picture.getId(), "APPROVED", null, normal, "k-rev-1"))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getCode()).isEqualTo(ErrorCode.FORBIDDEN_ERROR.getCode()));
+
+        Picture approved = pictureLifecycleService.review(picture.getId(), "APPROVED", "ok", admin, "k-rev-1");
+        assertThat(approved.getReviewState()).isEqualTo("APPROVED");
+        assertThat(approved.getVisibility()).isEqualTo("PUBLIC");
+        assertThat(reviewHistoryCount(picture.getId())).isEqualTo(1);
+
+        // Idempotent replay of the identical request returns the same resource and adds no history.
+        Picture replay = pictureLifecycleService.review(picture.getId(), "APPROVED", "ok", admin, "k-rev-1");
+        assertThat(replay.getId()).isEqualTo(picture.getId());
+        assertThat(reviewHistoryCount(picture.getId())).isEqualTo(1);
+
+        // Same key, different request -> conflict.
+        assertThatThrownBy(() -> pictureLifecycleService.review(picture.getId(), "REJECTED", "no", admin, "k-rev-1"))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getCode()).isEqualTo(ErrorCode.CONFLICT_ERROR.getCode()));
+
+        // A non-PENDING picture cannot be reviewed with a new key.
+        assertThatThrownBy(() -> pictureLifecycleService.review(picture.getId(), "REJECTED", "no", admin, "k-rev-2"))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getCode()).isEqualTo(ErrorCode.CONFLICT_ERROR.getCode()));
+    }
+
+    @Test
+    void rejectionKeepsPublicVisibilityAndAllowsResubmit() {
+        User admin = register("c3rej-admin");
+        promoteAdmin(admin);
+        User owner = register("c3rej-owner");
+        Picture picture = insertPicture(owner.getId(), "PUBLIC", "PENDING", "rej-picture");
+
+        Picture rejected = pictureLifecycleService.review(picture.getId(), "REJECTED", "blurry", admin, "k-rej-1");
+        assertThat(rejected.getReviewState()).isEqualTo("REJECTED");
+        assertThat(rejected.getVisibility()).isEqualTo("PUBLIC");
+
+        Picture resubmitted = pictureLifecycleService.publish(picture.getId(), owner);
+        assertThat(resubmitted.getReviewState()).isEqualTo("PENDING");
+        assertThat(resubmitted.getVisibility()).isEqualTo("PUBLIC");
+        assertThat(reviewHistoryCount(picture.getId())).isEqualTo(1);
+    }
+
+    @Test
+    void favoriteAndUnfavoriteAreIdempotentAndNonEnumerating() {
+        User owner = register("c3fav-owner");
+        User user = register("c3fav-user");
+        Picture approved = insertPicture(owner.getId(), "PUBLIC", "APPROVED", "fav-approved");
+        Picture privatePic = insertPicture(owner.getId(), "PRIVATE", "NOT_SUBMITTED", "fav-private");
+
+        // Favorite twice -> single relation row.
+        pictureLifecycleService.favorite(approved.getId(), user);
+        pictureLifecycleService.favorite(approved.getId(), user);
+        assertThat(favoriteCount(user.getId(), approved.getId())).isEqualTo(1);
+
+        // Unfavorite twice -> relation removed, both succeed.
+        pictureLifecycleService.unfavorite(approved.getId(), user);
+        pictureLifecycleService.unfavorite(approved.getId(), user);
+        assertThat(favoriteCount(user.getId(), approved.getId())).isZero();
+
+        // Private non-owned picture cannot be favorited (non-enumerable).
+        assertThatThrownBy(() -> pictureLifecycleService.favorite(privatePic.getId(), user))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getCode()).isEqualTo(ErrorCode.NOT_FOUND_ERROR.getCode()));
+
+        // Unfavorite on a private picture the user never favorited also non-enumerable.
+        assertThatThrownBy(() -> pictureLifecycleService.unfavorite(privatePic.getId(), user))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getCode()).isEqualTo(ErrorCode.NOT_FOUND_ERROR.getCode()));
+    }
+
+    @Test
+    void publicGalleryOnlyListsPublicApprovedUndeleted() throws Exception {
+        User owner = register("c3pub-owner");
+        insertPicture(owner.getId(), "PUBLIC", "APPROVED", "pub-1");
+        insertPicture(owner.getId(), "PUBLIC", "PENDING", "pub-2");
+        insertPicture(owner.getId(), "PRIVATE", "NOT_SUBMITTED", "pub-3");
+        Picture deleted = insertPicture(owner.getId(), "PUBLIC", "APPROVED", "pub-4");
+        Picture update = new Picture();
+        update.setId(deleted.getId());
+        update.setDeletedAt(new java.util.Date());
+        pictureService.updateById(update);
+
+        mockMvc.perform(get("/api/v1/pictures/public"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.data.records.length()").value(1))
+                .andExpect(jsonPath("$.data.records[0].name").value("p-pub-1"));
+    }
+
+    @Test
+    void internalGeneratedPersistsPrivateNotSubmittedAiGeneratedAndIsIdempotent() throws Exception {
+        User actor = register("c3gen-actor");
+        byte[] content = new byte[]{10, 20, 30, 40};
+        MockMultipartFile file = new MockMultipartFile("file", "gen.png", "image/png", content);
+
+        UploadPictureResult upload = new UploadPictureResult();
+        upload.setUrl("https://cos.invalid/picture/gen.webp");
+        upload.setThumbnailUrl("https://cos.invalid/picture/gen-thumbnail.webp");
+        upload.setObjectKey("picture/gen.webp");
+        upload.setThumbnailObjectKey("picture/gen-thumbnail.webp");
+        upload.setPicHash("b".repeat(64));
+        upload.setPicName("gen");
+        upload.setPicSize(64L);
+        upload.setPicWidth(8);
+        upload.setPicHeight(8);
+        upload.setPicScale(1D);
+        upload.setPicFormat("webp");
+        when(filePictureUpload.uploadPicture(any(), anyString())).thenReturn(upload);
+
+        // Missing token is rejected by the controller.
+        mockMvc.perform(multipart("/internal/v1/pictures/generated").file(file)
+                        .param("name", "gen")
+                        .header("X-Actor-User-Id", String.valueOf(actor.getId()))
+                        .header("X-Idempotency-Key", "gen-key-1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.FORBIDDEN_ERROR.getCode()));
+
+        // Wrong token is rejected.
+        mockMvc.perform(multipart("/internal/v1/pictures/generated").file(file)
+                        .param("name", "gen")
+                        .header("X-Internal-Token", "wrong-token")
+                        .header("X-Actor-User-Id", String.valueOf(actor.getId()))
+                        .header("X-Idempotency-Key", "gen-key-1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.FORBIDDEN_ERROR.getCode()));
+
+        // Valid request persists PRIVATE + NOT_SUBMITTED + AI_GENERATED.
+        Picture generated = pictureLifecycleService.createGenerated(file, "gen", null, actor, "gen-key-1");
+        Picture persisted = pictureMapper.selectById(generated.getId());
+        assertThat(persisted.getVisibility()).isEqualTo("PRIVATE");
+        assertThat(persisted.getReviewState()).isEqualTo("NOT_SUBMITTED");
+        assertThat(persisted.getSourceType()).isEqualTo("AI_GENERATED");
+        assertThat(persisted.getOwnerUserId()).isEqualTo(actor.getId());
+
+        // Same key + same request returns the same picture.
+        Picture replay = pictureLifecycleService.createGenerated(file, "gen", null, actor, "gen-key-1");
+        assertThat(replay.getId()).isEqualTo(generated.getId());
+
+        // Same key + different request (different bytes) -> conflict.
+        MockMultipartFile otherFile = new MockMultipartFile("file", "gen.png", "image/png", new byte[]{99});
+        assertThatThrownBy(() -> pictureLifecycleService.createGenerated(otherFile, "gen", null, actor, "gen-key-1"))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getCode()).isEqualTo(ErrorCode.CONFLICT_ERROR.getCode()));
+    }
+
+    @Test
+    void internalGeneratedDoesNotRewriteExistingUploadSourceOnHashHit() throws Exception {
+        User actor = register("c3gen-dedupe");
+        byte[] content = new byte[]{1, 2, 3, 4, 5};
+        String contentHash = sha256(content);
+
+        Picture existing = new Picture();
+        existing.setUrl("https://example.invalid/dedupe.png");
+        existing.setName("p-dedupe");
+        existing.setUserId(actor.getId());
+        existing.setOwnerUserId(actor.getId());
+        existing.setObjectKey("picture/dedupe.png");
+        existing.setPicHash(contentHash);
+        existing.setSourceType("UPLOAD");
+        existing.setStorageLocation("MAIN");
+        existing.setVisibility("PRIVATE");
+        existing.setReviewState("NOT_SUBMITTED");
+        existing.setReviewStatus(PictureReviewStatusEnum.REVIEWING.getValue());
+        pictureMapper.insert(existing);
+
+        MockMultipartFile file = new MockMultipartFile("file", "gen.png", "image/png", content);
+        Picture returned = pictureLifecycleService.createGenerated(file, "gen", null, actor, "gen-dedupe-key");
+
+        assertThat(returned.getId()).isEqualTo(existing.getId());
+        Picture persisted = pictureMapper.selectById(existing.getId());
+        assertThat(persisted.getSourceType()).isEqualTo("UPLOAD");
+    }
+
+    // ------------------------------------------------------------------
+    // helpers
+    // ------------------------------------------------------------------
+
+    private User register(String prefix) {
+        String account = prefix + System.nanoTime();
+        Long id = userService.userRegister(account, "c3-password", "c3-password");
+        return userService.getById(id);
+    }
+
+    private void promoteAdmin(User user) {
+        user.setUserRole("admin");
+        userService.updateById(user);
+    }
+
+    private Picture insertPicture(Long ownerId, String visibility, String reviewState, String name) {
+        Picture picture = new Picture();
+        picture.setUrl("https://example.invalid/" + name + ".png");
+        picture.setName("p-" + name);
+        picture.setUserId(ownerId);
+        picture.setOwnerUserId(ownerId);
+        picture.setObjectKey("picture/" + name + ".png");
+        picture.setPicHash(sha256(name.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        picture.setSourceType("UPLOAD");
+        picture.setStorageLocation("MAIN");
+        picture.setVisibility(visibility);
+        picture.setReviewState(reviewState);
+        picture.setReviewStatus(legacyReviewStatus(reviewState));
+        pictureMapper.insert(picture);
+        return pictureMapper.selectById(picture.getId());
+    }
+
+    private int legacyReviewStatus(String reviewState) {
+        return switch (reviewState) {
+            case "APPROVED" -> PictureReviewStatusEnum.PASS.getValue();
+            case "REJECTED" -> PictureReviewStatusEnum.REJECT.getValue();
+            default -> PictureReviewStatusEnum.REVIEWING.getValue();
+        };
+    }
+
+    private int reviewHistoryCount(Long pictureId) {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM core.picture_review WHERE picture_id = ?", Integer.class, pictureId);
+        return count == null ? 0 : count;
+    }
+
+    private int favoriteCount(Long userId, Long pictureId) {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM core.user_picture_favorite WHERE user_id = ? AND picture_id = ?",
+                Integer.class, userId, pictureId);
+        return count == null ? 0 : count;
+    }
+
+    private static String sha256(byte[] bytes) {
+        try {
+            java.security.MessageDigest digest = java.security.MessageDigest.getInstance("SHA-256");
+            return java.util.HexFormat.of().formatHex(digest.digest(bytes));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 }
