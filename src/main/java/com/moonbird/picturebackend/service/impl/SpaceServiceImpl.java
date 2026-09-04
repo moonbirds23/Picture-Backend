@@ -90,8 +90,8 @@ public class SpaceServiceImpl extends ServiceImpl<SpaceMapper, Space>
 
         // 审核信息
         queryWrapper.eq(ObjUtil.isNotEmpty(id), "id", id);
-        queryWrapper.eq(ObjUtil.isNotEmpty(userId), "user_id", userId);
-        queryWrapper.like(StrUtil.isNotBlank(spaceName), "space_name", spaceName);
+        queryWrapper.eq(ObjUtil.isNotEmpty(userId), "owner_user_id", userId);
+        queryWrapper.like(StrUtil.isNotBlank(spaceName), "name", spaceName);
         queryWrapper.eq(ObjUtil.isNotEmpty(spaceLevel), "space_level", spaceLevel);
         // 排序
         queryWrapper.orderBy(StrUtil.isNotEmpty(sortField), sortOrder.equals("ascend"), StrUtil.toUnderlineCase(sortField));
@@ -192,8 +192,8 @@ public class SpaceServiceImpl extends ServiceImpl<SpaceMapper, Space>
                         // 同时查询是否拥有多个私有空间或者团体空间
                         // 用户在创建该空间时，1.查询用户在数据库中是否存在该userId的空间 2.查询新创建的空间类型与已存在空间类型相同
                         // 如果满足上述条件 则说明用户同种空间类型创建了两个，则此次创建失败
-                        .eq(Space::getUserId, userId)
-                        .eq(Space::getSpaceType, space.getSpaceType())
+                        .eq(Space::getOwnerUserId, userId)
+                        .eq(Space::getSpaceKind, space.getSpaceKind())
                         .exists();
                 ThrowUtils.throwIf(exists, ErrorCode.OPERATION_ERROR, "每个用户仅能有一个私有空间");
                 // 写入数据库

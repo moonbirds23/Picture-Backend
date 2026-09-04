@@ -63,7 +63,7 @@ import java.util.stream.Collectors;
  * @Date 2025/5/26 20:52
  **/
 @RequestMapping("/api/v1/picture")
-@RestController
+// Legacy routes retired by Stage D; retained code is not registered as a controller.
 @Slf4j
 public class PictureController {
     @Resource

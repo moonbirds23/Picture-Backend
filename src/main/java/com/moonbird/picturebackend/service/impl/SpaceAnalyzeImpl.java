@@ -192,19 +192,19 @@ public class SpaceAnalyzeImpl extends ServiceImpl<SpaceMapper, Space>
         QueryWrapper<Picture> queryWrapper = new QueryWrapper<>();
         fillAnalyzeQueryWrapper(spaceUserAnalyzeRequest, queryWrapper);
         Long userId = spaceUserAnalyzeRequest.getUserId();
-        queryWrapper.eq(ObjUtil.isNotNull(userId), "user_id", userId);
+        queryWrapper.eq(ObjUtil.isNotNull(userId), "owner_user_id", userId);
 
         String timeDimension = spaceUserAnalyzeRequest.getTimeDimension();
         switch (timeDimension) {
             // 将数据库中的创建图片日期按照以下三种方式进行分类，使得不同的时间也能有统一的度量
             case "day":
-                queryWrapper.select("TO_CHAR(create_time, 'YYYY-MM-DD') AS period", "COUNT(*) AS count");
+                queryWrapper.select("TO_CHAR(created_at, 'YYYY-MM-DD') AS period", "COUNT(*) AS count");
                 break;
             case "week":
-                queryWrapper.select("TO_CHAR(create_time, 'IYYY-IW') AS period", "COUNT(*) AS count");
+                queryWrapper.select("TO_CHAR(created_at, 'IYYY-IW') AS period", "COUNT(*) AS count");
                 break;
             case "month":
-                queryWrapper.select("TO_CHAR(create_time, 'YYYY-MM') AS period", "COUNT(*) AS count");
+                queryWrapper.select("TO_CHAR(created_at, 'YYYY-MM') AS period", "COUNT(*) AS count");
                 break;
             default:
                 throw new BusinessException(ErrorCode.PARAMS_ERROR, "不支持的时间维度");
@@ -231,8 +231,8 @@ public class SpaceAnalyzeImpl extends ServiceImpl<SpaceMapper, Space>
 
         // 设置查询结果结构
         QueryWrapper<Space> queryWrapper = new QueryWrapper<>();
-        queryWrapper.select("id", "space_name", "user_id", "total_size")
-                .orderByDesc("total_size")
+        queryWrapper.select("id", "name", "owner_user_id", "total_size_bytes")
+                .orderByDesc("total_size_bytes")
                 .last("LIMIT " + spaceRankAnalyzeRequest.getTopN());
 
         // 返回

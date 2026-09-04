@@ -57,9 +57,11 @@ public class PictureLifecycleController {
     }
 
     @GetMapping("/public")
-    public BaseResponse<Page<PictureVO>> publicPictures(@RequestParam(defaultValue = "1") long current,
-                                                        @RequestParam(defaultValue = "20") long size) {
-        ThrowUtils.throwIf(size > 100, ErrorCode.PARAMS_ERROR, "分页大小不能超过 100");
-        return ResultUtils.success(pictureLifecycleService.publicPictures(current, size));
+    public BaseResponse<?> publicPictures(@RequestParam(defaultValue = "1") long page,
+                                          @RequestParam(defaultValue = "20") long pageSize) {
+        ThrowUtils.throwIf(page < 1 || pageSize < 1 || pageSize > 100, ErrorCode.PARAMS_ERROR);
+        var result = pictureLifecycleService.publicPictures(page, pageSize);
+        return ResultUtils.success(java.util.Map.of("records", result.getRecords(), "page", page,
+                "pageSize", pageSize, "total", result.getTotal()));
     }
 }

@@ -108,6 +108,29 @@ class PostgresCoreIntegrationTest {
     @Resource
     private JdbcTemplate jdbcTemplate;
 
+    @Resource
+    private com.moonbird.picturebackend.mapper.UserMapper userMapper;
+
+    @Test
+    @Transactional(propagation=org.springframework.transaction.annotation.Propagation.NOT_SUPPORTED)
+    void revocationFailureKeepsCommittedVersionAndAudit() {
+        User admin=register("d_admin");promoteAdmin(admin);
+        User target=register("d_target");
+        var identity=org.mockito.Mockito.spy(new com.moonbird.picturebackend.service.IdentityService(
+                userMapper,jdbcTemplate,new org.springframework.transaction.support.TransactionTemplate(transactionManager)));
+        org.mockito.Mockito.doReturn(admin).when(identity).requireCurrent();
+        try(var stp=org.mockito.Mockito.mockStatic(cn.dev33.satoken.stp.StpUtil.class)) {
+            stp.when(()->cn.dev33.satoken.stp.StpUtil.logout(target.getId()))
+                    .thenThrow(new org.springframework.data.redis.RedisConnectionFailureException("injected outage"));
+            assertThatThrownBy(()->identity.changeSecurity(target.getId(),"status","DISABLED"))
+                    .isInstanceOf(org.springframework.data.redis.RedisConnectionFailureException.class);
+        }
+        User persisted=userService.getById(target.getId());
+        assertThat(persisted.getStatus()).isEqualTo("DISABLED");
+        assertThat(persisted.getAuthVersion()).isEqualTo(target.getAuthVersion()+1);
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM core.user_security_audit WHERE target_user_id=?",Long.class,target.getId())).isEqualTo(1L);
+    }
+
     @Test
     void migratesCoreSchemaAndSupportsCoreMapperRoundTrip() throws Exception {
         String account = "stageb" + System.nanoTime();
@@ -121,14 +144,14 @@ class PostgresCoreIntegrationTest {
         assertThat(user.getStatus()).isEqualTo("ACTIVE");
 
         try {
-            mockMvc.perform(post("/api/v1/user/login")
+            mockMvc.perform(post("/api/v1/auth/login")
                             .contentType(MediaType.APPLICATION_JSON)
                             .content("""
-                                    {"userAccount":"%s","userPassword":"stage-b-password"}
+                                    {"account":"%s","password":"stage-b-password"}
                                     """.formatted(account)))
                     .andExpect(status().isOk())
-                    .andExpect(jsonPath("$.code").value(200))
-                    .andExpect(jsonPath("$.data.userAccount").value(account));
+                    .andExpect(jsonPath("$.code").value(0))
+                    .andExpect(jsonPath("$.data.user.account").value(account));
         } finally {
             StpKit.SPACE.logout(userId);
         }
@@ -144,19 +167,20 @@ class PostgresCoreIntegrationTest {
         assertThat(space.getSpaceKind()).isEqualTo("PERSONAL");
 
         Picture picture = new Picture();
-        picture.setUrl("https://example.invalid/stage-b.png");
+        picture.setObjectKey("picture/stage-b.png");
+        picture.setPicHash(sha256("stage-b".getBytes()));
         picture.setName("stage-b-picture");
         picture.setCategory("integration");
         picture.setTags("[\"stage-c\"]");
         picture.setPicSize(128L);
         picture.setUserId(userId);
         picture.setSpaceId(space.getId());
-        picture.setReviewStatus(0);
+        picture.setReviewState("NOT_SUBMITTED");
         assertThat(pictureMapper.insert(picture)).isEqualTo(1);
         Picture persistedPicture = pictureMapper.selectById(picture.getId());
         assertThat(persistedPicture.getSpaceId()).isEqualTo(space.getId());
         assertThat(persistedPicture.getOwnerUserId()).isEqualTo(userId);
-        assertThat(persistedPicture.getObjectKey()).isEqualTo(picture.getUrl());
+        assertThat(persistedPicture.getObjectKey()).isEqualTo(picture.getObjectKey());
         assertThat(persistedPicture.getPicHash()).hasSize(64);
         assertThat(persistedPicture.getVisibility()).isEqualTo("PRIVATE");
         assertThat(persistedPicture.getReviewState()).isEqualTo("NOT_SUBMITTED");
@@ -336,14 +360,11 @@ class PostgresCoreIntegrationTest {
         insertPicture(owner.getId(), "PUBLIC", "PENDING", "pub-2");
         insertPicture(owner.getId(), "PRIVATE", "NOT_SUBMITTED", "pub-3");
         Picture deleted = insertPicture(owner.getId(), "PUBLIC", "APPROVED", "pub-4");
-        Picture update = new Picture();
-        update.setId(deleted.getId());
-        update.setDeletedAt(new java.util.Date());
-        pictureService.updateById(update);
+        pictureService.removeById(deleted.getId());
 
         mockMvc.perform(get("/api/v1/pictures/public"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.code").value(0))
                 .andExpect(jsonPath("$.data.records.length()").value(1))
                 .andExpect(jsonPath("$.data.records[0].name").value("p-pub-1"));
     }
@@ -373,7 +394,7 @@ class PostgresCoreIntegrationTest {
                         .param("name", "gen")
                         .header("X-Actor-User-Id", String.valueOf(actor.getId()))
                         .header("X-Idempotency-Key", "gen-key-1"))
-                .andExpect(status().isOk())
+                .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value(ErrorCode.FORBIDDEN_ERROR.getCode()));
 
         // Wrong token is rejected.
@@ -382,7 +403,7 @@ class PostgresCoreIntegrationTest {
                         .header("X-Internal-Token", "wrong-token")
                         .header("X-Actor-User-Id", String.valueOf(actor.getId()))
                         .header("X-Idempotency-Key", "gen-key-1"))
-                .andExpect(status().isOk())
+                .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value(ErrorCode.FORBIDDEN_ERROR.getCode()));
 
         // Valid request persists PRIVATE + NOT_SUBMITTED + AI_GENERATED.
@@ -421,7 +442,6 @@ class PostgresCoreIntegrationTest {
         existing.setStorageLocation("MAIN");
         existing.setVisibility("PRIVATE");
         existing.setReviewState("NOT_SUBMITTED");
-        existing.setReviewStatus(PictureReviewStatusEnum.REVIEWING.getValue());
         pictureMapper.insert(existing);
 
         MockMultipartFile file = new MockMultipartFile("file", "gen.png", "image/png", content);
@@ -488,7 +508,7 @@ class PostgresCoreIntegrationTest {
     }
 
     private User register(String prefix) {
-        String account = prefix + System.nanoTime();
+        String account = prefix.replace('-', '_') + System.nanoTime();
         Long id = userService.userRegister(account, "c3-password", "c3-password");
         return userService.getById(id);
     }
@@ -510,7 +530,6 @@ class PostgresCoreIntegrationTest {
         picture.setStorageLocation("MAIN");
         picture.setVisibility(visibility);
         picture.setReviewState(reviewState);
-        picture.setReviewStatus(legacyReviewStatus(reviewState));
         pictureMapper.insert(picture);
         return pictureMapper.selectById(picture.getId());
     }

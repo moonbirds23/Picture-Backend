@@ -1,51 +1,26 @@
 package com.moonbird.picturebackend.model.entity;
 
-import com.baomidou.mybatisplus.annotation.IdType;
-import com.baomidou.mybatisplus.annotation.TableId;
-import com.baomidou.mybatisplus.annotation.TableName;
-import java.util.Date;
+import com.baomidou.mybatisplus.annotation.*;
 import lombok.Data;
+import java.util.Date;
 
-/**
- * 空间用户关联
- * @TableName core.space_user
- */
-@TableName(value = "core.space_user")
 @Data
-public class SpaceUser {
-    /**
-     * id
-     */
-    @TableId(type = IdType.AUTO)
+@TableName(value="core.space_user", autoResultMap=true)
+public class SpaceUser implements java.io.Serializable {
+    @TableId(type=IdType.AUTO)
     private Long id;
-
-    /**
-     * 空间 id
-     */
     private Long spaceId;
-
-    /**
-     * 用户 id
-     */
     private Long userId;
-
-    /**
-     * 空间角色：viewer/editor/admin
-     */
     private String spaceRole;
-
-    /**
-     * 创建时间
-     */
-    private Date createTime;
-
-    /**
-     * 更新时间
-     */
-    private Date updateTime;
-
-    /** Stage C contract timestamps. */
+    @TableField(fill=FieldFill.INSERT)
     private Date createdAt;
-
+    @TableField(fill=FieldFill.INSERT_UPDATE)
     private Date updatedAt;
+
+    // Java accessors retained for existing service callers; persistence uses only final contract columns.
+    public Date getCreateTime() { return createdAt; }
+    public void setCreateTime(Date value) { createdAt=value; }
+    public Date getUpdateTime() { return updatedAt; }
+    public void setUpdateTime(Date value) { updatedAt=value; }
+    public void setSpaceRole(String value) { spaceRole=value==null ? null : value.toUpperCase(java.util.Locale.ROOT); }
 }

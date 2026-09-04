@@ -25,7 +25,7 @@ import java.io.IOException;
  * @Date 2025/5/26 15:31
  **/
 @Slf4j
-@RestController
+// Legacy routes retired by Stage D; retained code is not registered as a controller.
 @RequestMapping("/api/v1/file")
 
 public class FileController {

@@ -13,6 +13,12 @@ import java.util.List;
 @Data
 public class PictureVO implements Serializable {
 
+    private Long ownerUserId;
+    private String sourceType;
+    private String visibility;
+    @com.fasterxml.jackson.annotation.JsonProperty("reviewStatus")
+    private String reviewState;
+
     /**
      * id
      */

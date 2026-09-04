@@ -46,7 +46,7 @@ public class AuthInterceptor {
         RequestAttributes requestAttributes = RequestContextHolder.currentRequestAttributes();
         HttpServletRequest request = ((ServletRequestAttributes) requestAttributes).getRequest();
         User loginUser = userService.getLoginUser(request);
-        UserRoleEnum userRoleEnum = UserRoleEnum.getEnumByValue(loginUser.getUserRole());
+        UserRoleEnum userRoleEnum = "ADMIN".equals(loginUser.getRole()) ? UserRoleEnum.ADMIN : UserRoleEnum.USER;
 
         //3.对注解与当前对象权限（确定是登录用户）进行分类讨论：
         // mustRole：null或者是admin

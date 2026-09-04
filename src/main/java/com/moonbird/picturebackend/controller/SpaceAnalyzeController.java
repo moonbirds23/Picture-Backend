@@ -20,7 +20,7 @@ import jakarta.annotation.Resource;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 
-@RestController
+// Legacy routes retired by Stage D; retained code is not registered as a controller.
 @RequestMapping("/api/v1/space/analyze")
 public class SpaceAnalyzeController {
 

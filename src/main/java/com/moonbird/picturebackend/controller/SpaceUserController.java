@@ -29,7 +29,7 @@ import java.util.List;
 
 
 @RequestMapping("/api/v1/spaceUser")
-@RestController
+// Legacy routes retired by Stage D; retained code is not registered as a controller.
 @Slf4j
 public class SpaceUserController {
     @Resource

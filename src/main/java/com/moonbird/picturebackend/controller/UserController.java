@@ -27,7 +27,7 @@ import java.util.List;
  * @Desc
  * @Date 2025/5/22 14:08
  **/
-@RestController
+// Legacy routes retired by Stage D; retained code is not registered as a controller.
 @RequestMapping("/api/v1/user")
 public class UserController {
 

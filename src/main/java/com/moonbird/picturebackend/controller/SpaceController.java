@@ -33,7 +33,7 @@ import java.util.concurrent.TimeUnit;
 
 
 @RequestMapping("/api/v1/space")
-@RestController
+// Legacy routes retired by Stage D; retained code is not registered as a controller.
 @Slf4j
 public class SpaceController {
     @Resource

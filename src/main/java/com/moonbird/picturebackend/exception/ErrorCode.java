@@ -12,13 +12,13 @@ public enum ErrorCode {
     SUCCESS(0, "ok"),
     PARAMS_ERROR(40000, "请求参数错误"),
     NOT_LOGIN_ERROR(40100, "未登录"),
-    NO_AUTH_ERROR(40101, "无权限"),
+    NO_AUTH_ERROR(40300, "无权限"),
     NOT_FOUND_ERROR(40400, "请求数据不存在"),
     CONFLICT_ERROR(40900, "请求状态冲突"),
     FORBIDDEN_ERROR(40300, "禁止访问"),
     INTERNAL_SERVICE_ERROR(50200, "内部服务调用失败"),
-    SYSTEM_ERROR(50000, "系统内部异常"),
-    OPERATION_ERROR(50001, "操作失败");
+    SYSTEM_ERROR(59999, "系统内部异常"),
+    OPERATION_ERROR(59999, "操作失败");
     //错误码的定义逻辑
     //通用代码
 

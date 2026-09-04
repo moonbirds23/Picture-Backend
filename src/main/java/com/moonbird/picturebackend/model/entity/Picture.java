@@ -1,163 +1,60 @@
 package com.moonbird.picturebackend.model.entity;
 
-import com.baomidou.mybatisplus.annotation.IdType;
-import com.baomidou.mybatisplus.annotation.TableId;
-import com.baomidou.mybatisplus.annotation.TableField;
-import com.baomidou.mybatisplus.annotation.TableLogic;
-import com.baomidou.mybatisplus.annotation.TableName;
-import com.moonbird.picturebackend.config.JsonbStringTypeHandler;
-
+import com.baomidou.mybatisplus.annotation.*;
+import lombok.Data;
 import java.util.Date;
 
-import lombok.Data;
-
-/**
- * 图片
- *
- * @TableName core.picture
- */
-@TableName(value = "core.picture", autoResultMap = true)
 @Data
-public class Picture {
-    /**
-     * id
-     */
-    @TableId(type = IdType.ASSIGN_ID)
+@TableName(value="core.picture", autoResultMap=true)
+public class Picture implements java.io.Serializable {
+    @TableId(type=IdType.AUTO)
     private Long id;
-
-    /**
-     * 图片 url
-     */
-    private String url;
-
-    /**
-     * 图片名称
-     */
     private String name;
-
-    /**
-     * 简介
-     */
     private String introduction;
-
-    /**
-     * 分类
-     */
     private String category;
-
-    /**
-     * 标签（JSON 数组）
-     */
-    @TableField(typeHandler = JsonbStringTypeHandler.class)
+    @TableField(typeHandler=com.moonbird.picturebackend.config.JsonbStringTypeHandler.class)
     private String tags;
-
-    /**
-     * 图片体积
-     */
     private Long picSize;
-
-    /**
-     * 图片宽度
-     */
     private Integer picWidth;
-
-    /**
-     * 图片高度
-     */
     private Integer picHeight;
-
-    /**
-     * 图片宽高比例
-     */
     private Double picScale;
-
-    /**
-     * 图片格式
-     */
     private String picFormat;
-
-    /**
-     * 创建用户 id
-     */
-    private Long userId;
-
-    /**
-     * 创建时间
-     */
-    private Date createTime;
-
-    /**
-     * 编辑时间
-     */
-    private Date editTime;
-
-    /**
-     * 更新时间
-     */
-    private Date updateTime;
-
-    /**
-     * 是否删除
-     */
-    @TableLogic
-    private Integer isDelete;
-
-    /**
-     * 状态：0-待审核; 1-通过; 2-拒绝
-     */
-    @TableField("legacy_review_status")
-    private Integer reviewStatus;
-
-    /**
-     * 审核信息
-     */
-    private String reviewMessage;
-
-    /**
-     * 审核人 id
-     */
-    private Long reviewerId;
-
-    /**
-     * 审核时间
-     */
-    private Date reviewTime;
-
-    /**
-     * 缩略图Url
-     */
-    private String thumbnailUrl;
-    /**
-     * 空间 id
-     */
-    private Long spaceId;
-
-    /**
-     * 图片颜色主题
-     */
     private String picColor;
-
-    /** Stage C lifecycle contract fields. */
     private Long ownerUserId;
-
+    private Long spaceId;
     private String objectKey;
-
     private String thumbnailObjectKey;
-
     private String picHash;
-
     private String sourceType;
-
     private String storageLocation;
-
     private String visibility;
-
     @TableField("review_status")
     private String reviewState;
-
+    @TableField(fill=FieldFill.INSERT)
     private Date createdAt;
-
+    @TableField(fill=FieldFill.INSERT_UPDATE)
     private Date updatedAt;
-
+    @TableLogic(value="null",delval="CURRENT_TIMESTAMP")
     private Date deletedAt;
+
+    // Java accessors retained for existing service callers; persistence uses only final contract columns.
+    public Long getUserId() { return ownerUserId; }
+    public void setUserId(Long value) { ownerUserId=value; }
+    public Date getCreateTime() { return createdAt; }
+    public void setCreateTime(Date value) { createdAt=value; }
+    public Date getUpdateTime() { return updatedAt; }
+    public void setUpdateTime(Date value) { updatedAt=value; }
+    public Date getEditTime() { return updatedAt; }
+    public void setEditTime(Date value) { updatedAt=value; }
+    public Integer getIsDelete() { return deletedAt==null ? 0 : 1; }
+    public void setIsDelete(Integer value) { deletedAt=value!=null && value==1 ? new Date() : null; }
+    @TableField(exist=false) private String reviewMessage;
+    @TableField(exist=false) private Long reviewerId;
+    @TableField(exist=false) private Date reviewTime;
+    public String getUrl() { return id==null ? null : "/api/v1/pictures/"+id+"/content"; }
+    public void setUrl(String value) { /* URLs are derived; only object keys are persisted. */ }
+    public String getThumbnailUrl() { return getUrl(); }
+    public void setThumbnailUrl(String value) { }
+    public Integer getReviewStatus() { return reviewState==null ? null : ("APPROVED".equals(reviewState) ? 1 : "REJECTED".equals(reviewState) ? 2 : 0); }
+    public void setReviewStatus(Integer value) { reviewState=value==null ? null : value==1 ? "APPROVED" : value==2 ? "REJECTED" : "PENDING"; }
 }

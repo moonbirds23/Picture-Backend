@@ -1,107 +1,51 @@
 package com.moonbird.picturebackend.model.entity;
 
-import com.baomidou.mybatisplus.annotation.IdType;
-import com.baomidou.mybatisplus.annotation.TableId;
-import com.baomidou.mybatisplus.annotation.TableLogic;
-import com.baomidou.mybatisplus.annotation.TableName;
-
+import com.baomidou.mybatisplus.annotation.*;
+import lombok.Data;
 import java.util.Date;
 
-import lombok.Data;
-
-/**
- * 空间
- *
- * @TableName core.space
- */
-@TableName(value = "core.space")
 @Data
-public class Space {
-    /**
-     * id
-     */
-    @TableId(type = IdType.ASSIGN_ID)
+@TableName(value="core.space", autoResultMap=true)
+public class Space implements java.io.Serializable {
+    @TableId(type=IdType.AUTO)
     private Long id;
-
-    /**
-     * 空间名称
-     */
-    private String spaceName;
-
-    /**
-     * 空间级别：0-普通版 1-专业版 2-旗舰版
-     */
-    private Integer spaceLevel;
-
-    /**
-     * 空间图片的最大总大小
-     */
-    private Long maxSize;
-
-    /**
-     * 空间图片的最大数量
-     */
-    private Long maxCount;
-
-    /**
-     * 空间类型：0-私有 1-团队
-     */
-    private Integer spaceType;
-
-    /**
-     * 当前空间下图片的总大小
-     */
-    private Long totalSize;
-
-    /**
-     * 当前空间下的图片数量
-     */
-    private Long totalCount;
-
-    /**
-     * 创建用户 id
-     */
-    private Long userId;
-
-    /** Stage C contract fields; legacy fields remain during the compatibility window. */
     private Long ownerUserId;
-
     private String name;
-
+    @TableField("space_type")
     private String spaceKind;
-
+    private Integer spaceLevel;
     private Long maxSizeBytes;
-
     private Long maxPictureCount;
-
     private Long totalSizeBytes;
-
     private Long totalPictureCount;
-
+    @TableField(fill=FieldFill.INSERT)
     private Date createdAt;
-
+    @TableField(fill=FieldFill.INSERT_UPDATE)
     private Date updatedAt;
-
+    @TableLogic(value="null",delval="CURRENT_TIMESTAMP")
     private Date deletedAt;
 
-    /**
-     * 创建时间
-     */
-    private Date createTime;
-
-    /**
-     * 编辑时间
-     */
-    private Date editTime;
-
-    /**
-     * 更新时间
-     */
-    private Date updateTime;
-
-    /**
-     * 是否删除
-     */
-    @TableLogic
-    private Integer isDelete;
+    // Java accessors retained for existing service callers; persistence uses only final contract columns.
+    public Long getUserId() { return ownerUserId; }
+    public void setUserId(Long value) { ownerUserId=value; }
+    public String getSpaceName() { return name; }
+    public void setSpaceName(String value) { name=value; }
+    public Long getMaxSize() { return maxSizeBytes; }
+    public void setMaxSize(Long value) { maxSizeBytes=value; }
+    public Long getMaxCount() { return maxPictureCount; }
+    public void setMaxCount(Long value) { maxPictureCount=value; }
+    public Long getTotalSize() { return totalSizeBytes; }
+    public void setTotalSize(Long value) { totalSizeBytes=value; }
+    public Long getTotalCount() { return totalPictureCount; }
+    public void setTotalCount(Long value) { totalPictureCount=value; }
+    public Date getCreateTime() { return createdAt; }
+    public void setCreateTime(Date value) { createdAt=value; }
+    public Date getUpdateTime() { return updatedAt; }
+    public void setUpdateTime(Date value) { updatedAt=value; }
+    public Date getEditTime() { return updatedAt; }
+    public void setEditTime(Date value) { updatedAt=value; }
+    public Integer getIsDelete() { return deletedAt==null ? 0 : 1; }
+    public void setIsDelete(Integer value) { deletedAt=value!=null && value==1 ? new Date() : null; }
+    public Integer getSpaceType() { return spaceKind==null ? null : ("TEAM".equals(spaceKind) ? 1 : 0); }
+    public void setSpaceType(Integer value) { spaceKind=value==null ? null : (value==1 ? "TEAM" : "PERSONAL"); }
 }

@@ -68,6 +68,9 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
     private UserService userService;
 
     @Resource
+    private com.moonbird.picturebackend.service.ResourceAuthorizationService authorization;
+
+    @Resource
     private FilePictureUpload filePictureUpload;
 
     @Resource
@@ -95,8 +98,7 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         Picture oldPicture = pictureId == null ? null : getById(pictureId);
         if (pictureId != null) {
             ThrowUtils.throwIf(oldPicture == null, ErrorCode.NOT_FOUND_ERROR);
-            ThrowUtils.throwIf(!loginUser.getId().equals(oldPicture.getOwnerUserId()),
-                    ErrorCode.NOT_FOUND_ERROR);
+            authorization.requirePicture(pictureId, loginUser, "EDIT");
         }
         Long spaceId = request == null ? null : request.getSpaceId();
         if (oldPicture != null) {
@@ -105,9 +107,7 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
             spaceId = oldPicture.getSpaceId();
         }
         if (spaceId != null) {
-            Space space = spaceService.getById(spaceId);
-            ThrowUtils.throwIf(space == null || !loginUser.getId().equals(space.getOwnerUserId()),
-                    ErrorCode.NOT_FOUND_ERROR);
+            authorization.requireSpace(spaceId, loginUser, "EDIT");
         }
         Long targetSpaceId = spaceId;
         String prefix = spaceId == null ? "picture/" + loginUser.getId() : "space/" + spaceId;
@@ -168,11 +168,9 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
                     long deltaSize = picture.getPicSize() - (oldPicture == null ? 0 : oldPicture.getPicSize());
                     long deltaCount = oldPicture == null ? 1 : 0;
                     boolean updated = spaceService.lambdaUpdate().eq(Space::getId, targetSpaceId)
-                            .apply("total_size + {0} <= max_size", deltaSize)
-                            .apply("total_count + {0} <= max_count", deltaCount)
-                            .setSql("total_size = total_size + " + deltaSize)
-                            .setSql("total_count = total_count + " + deltaCount)
-                            .setSql("total_size_bytes = total_size_bytes + " + deltaSize)
+                            .apply("total_size_bytes + {0} <= max_size_bytes", deltaSize)
+                            .apply("total_picture_count + {0} <= max_picture_count", deltaCount)
+                                                                                    .setSql("total_size_bytes = total_size_bytes + " + deltaSize)
                             .setSql("total_picture_count = total_picture_count + " + deltaCount).update();
                     ThrowUtils.throwIf(!updated, ErrorCode.OPERATION_ERROR, "空间额度不足");
                 }
@@ -241,15 +239,13 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
             );
         }
         // 审核信息
-        queryWrapper.eq(ObjUtil.isNotEmpty(reviewStatus), "legacy_review_status", reviewStatus);
-        queryWrapper.like(StrUtil.isNotBlank(reviewMessage), "review_message", reviewMessage);
-        queryWrapper.eq(ObjUtil.isNotEmpty(reviewerId), "reviewer_id", reviewerId);
+        queryWrapper.eq(ObjUtil.isNotEmpty(reviewStatus), "review_status", reviewStatus == null ? null : reviewStatus == 1 ? "APPROVED" : reviewStatus == 2 ? "REJECTED" : "PENDING");
         // 图片信息
         queryWrapper.eq(ObjUtil.isNotEmpty(spaceId), "space_id", spaceId);
         queryWrapper.isNull(spaceIdIsNull, "space_id");
 
         queryWrapper.eq(ObjUtil.isNotEmpty(id), "id", id);
-        queryWrapper.eq(ObjUtil.isNotEmpty(userId), "user_id", userId);
+        queryWrapper.eq(ObjUtil.isNotEmpty(userId), "owner_user_id", userId);
         queryWrapper.like(StrUtil.isNotBlank(name), "name", name);
         queryWrapper.like(StrUtil.isNotBlank(introduction), "introduction", introduction);
         queryWrapper.like(StrUtil.isNotBlank(picFormat), "pic_format", picFormat);
@@ -259,8 +255,8 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         queryWrapper.eq(ObjUtil.isNotEmpty(picSize), "pic_size", picSize);
         queryWrapper.eq(ObjUtil.isNotEmpty(picScale), "pic_scale", picScale);
 
-        queryWrapper.ge(ObjUtil.isNotEmpty(startDate), "edit_time", startDate);
-        queryWrapper.lt(ObjUtil.isNotEmpty(endDate), "edit_time", endDate);
+        queryWrapper.ge(ObjUtil.isNotEmpty(startDate), "updated_at", startDate);
+        queryWrapper.lt(ObjUtil.isNotEmpty(endDate), "updated_at", endDate);
 
 
         // JSON 数组查询
@@ -305,7 +301,7 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         // 对象列表 => 封装对象列表
         List<PictureVO> pictureVOList = pictureList.stream().map(PictureVO::objToVo).collect(Collectors.toList());
         // 1. 关联查询用户信息
-        Set<Long> userIdSet = pictureList.stream().map(Picture::getUserId).collect(Collectors.toSet());
+        Set<Long> userIdSet = pictureList.stream().map(Picture::getOwnerUserId).collect(Collectors.toSet());
         Map<Long, List<User>> userIdUserListMap = userService.listByIds(userIdSet).stream()
                 .collect(Collectors.groupingBy(User::getId));
         // 2. 填充信息
@@ -421,10 +417,8 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
     @Async
     @Override
     public void clearPicture(Picture oldPicture) {
-        String mainKey = cosManager.resolveObjectKey(
-                StrUtil.blankToDefault(oldPicture.getObjectKey(), oldPicture.getUrl()));
-        String thumbnailKey = cosManager.resolveObjectKey(
-                StrUtil.blankToDefault(oldPicture.getThumbnailObjectKey(), oldPicture.getThumbnailUrl()));
+        String mainKey = oldPicture.getObjectKey();
+        String thumbnailKey = oldPicture.getThumbnailObjectKey();
         for (String key : Arrays.asList(mainKey, thumbnailKey)) {
             if (StrUtil.isBlank(key)) {
                 continue;
@@ -466,6 +460,8 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
     @Override
     public void deletePicture(long pictureId, User loginUser) {
 
+        authorization.requirePicture(pictureId, loginUser, "DELETE");
+
         ThrowUtils.throwIf(pictureId <= 0, ErrorCode.PARAMS_ERROR);
         ThrowUtils.throwIf(loginUser == null, ErrorCode.NO_AUTH_ERROR);
         // 判断是否存在
@@ -483,15 +479,22 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
             if (spaceId != null) {
                 boolean update = spaceService.lambdaUpdate()
                         .eq(Space::getId, spaceId)
-                        .setSql("total_size = total_size - " + oldPicture.getPicSize())
-                        .setSql("total_count = total_count - 1")
+                                                                        .setSql("total_size_bytes = total_size_bytes - " + oldPicture.getPicSize())
+                        .setSql("total_picture_count = total_picture_count - 1")
                         .update();
                 ThrowUtils.throwIf(!update, ErrorCode.OPERATION_ERROR, "额度更新失败");
             }
             return true;
         });
         // 异步清理文件
-        this.clearPicture(oldPicture);
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override public void afterCommit() { clearPicture(oldPicture); }
+                    });
+        } else {
+            this.clearPicture(oldPicture);
+        }
 
     }
 

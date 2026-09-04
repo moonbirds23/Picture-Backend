@@ -63,9 +63,13 @@ public class PictureLifecycleServiceImpl implements PictureLifecycleService {
     @Resource
     private JdbcTemplate jdbcTemplate;
 
+    @Resource
+    private com.moonbird.picturebackend.service.ResourceAuthorizationService authorization;
+
     @Override
     @Transactional
     public Picture publish(Long pictureId, User actor) {
+        jdbcTemplate.queryForList("SELECT id FROM core.picture WHERE id=? FOR UPDATE", pictureId);
         Picture picture = requireOwnedPicture(pictureId, actor);
         ThrowUtils.throwIf(!(STATE_NOT_SUBMITTED.equals(picture.getReviewState())
                         || STATE_REJECTED.equals(picture.getReviewState())),
@@ -96,6 +100,7 @@ public class PictureLifecycleServiceImpl implements PictureLifecycleService {
             return requirePicture(existingResourceId);
         }
 
+        jdbcTemplate.queryForList("SELECT id FROM core.picture WHERE id=? FOR UPDATE", pictureId);
         Picture picture = requirePicture(pictureId);
         ThrowUtils.throwIf(!STATE_PENDING.equals(picture.getReviewState()),
                 ErrorCode.CONFLICT_ERROR, "仅待审核图片可以审核");
@@ -135,12 +140,9 @@ public class PictureLifecycleServiceImpl implements PictureLifecycleService {
     public void unfavorite(Long pictureId, User actor) {
         requirePicture(pictureId);
         boolean alreadyFavorited = hasFavorite(actor.getId(), pictureId);
-        boolean accessible = isOwner(actor, pictureId) || isPublicApproved(pictureId);
         // A user can always remove their own relation; otherwise the picture must
         // be accessible, keeping the resource non-enumerable.
-        if (!alreadyFavorited && !accessible) {
-            throw new BusinessException(ErrorCode.NOT_FOUND_ERROR);
-        }
+        if (!alreadyFavorited) requireAccessiblePicture(pictureId, actor);
         jdbcTemplate.update("DELETE FROM core.user_picture_favorite WHERE user_id = ? AND picture_id = ?",
                 actor.getId(), pictureId);
     }
@@ -188,10 +190,7 @@ public class PictureLifecycleServiceImpl implements PictureLifecycleService {
         }
 
         if (spaceId != null) {
-            Space space = spaceService.getById(spaceId);
-            ThrowUtils.throwIf(space == null, ErrorCode.NOT_FOUND_ERROR, "空间不存在");
-            ThrowUtils.throwIf(!actor.getId().equals(space.getOwnerUserId()) && !userService.isAdmin(actor),
-                    ErrorCode.FORBIDDEN_ERROR, "无权写入该空间");
+            authorization.requireSpace(spaceId, actor, "EDIT");
         }
 
         PictureUploadRequest request = new PictureUploadRequest();
@@ -221,11 +220,7 @@ public class PictureLifecycleServiceImpl implements PictureLifecycleService {
     }
 
     private void requireAccessiblePicture(Long pictureId, User actor) {
-        Picture picture = requirePicture(pictureId);
-        boolean owner = actor != null && actor.getId().equals(picture.getOwnerUserId());
-        boolean publicApproved = "PUBLIC".equals(picture.getVisibility())
-                && STATE_APPROVED.equals(picture.getReviewState());
-        ThrowUtils.throwIf(!owner && !publicApproved, ErrorCode.NOT_FOUND_ERROR);
+        authorization.requirePicture(pictureId, actor, "VIEW");
     }
 
     private boolean isOwner(User actor, Long pictureId) {

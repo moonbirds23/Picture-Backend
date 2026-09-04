@@ -18,27 +18,30 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 public class GlobalExceptionHandler {
 
     @ExceptionHandler(BusinessException.class)
-    public BaseResponse<?> businessExceptionHandler(BusinessException e) {
-        log.error("BusinessException", e);
+    public BaseResponse<?> businessExceptionHandler(BusinessException e, jakarta.servlet.http.HttpServletResponse response) {
+        if (e.getCode() == 40100) response.setStatus(401);
+        if (e.getCode() == 40101 || e.getCode() == 40300) response.setStatus(403);
+        log.warn("BusinessException code={}", e.getCode());
         return ResultUtils.error(e.getCode(), e.getMessage());
     }
 
     @ExceptionHandler(RuntimeException.class)
-    public BaseResponse<?> runtimeExceptionHandler(RuntimeException e) {
-        log.error("RuntimeException", e);
+    public BaseResponse<?> runtimeExceptionHandler(RuntimeException e, jakarta.servlet.http.HttpServletResponse response) {
+        response.setStatus(e instanceof org.springframework.dao.DataAccessException ? 503 : 500);
+        log.error("RuntimeException type={}", e.getClass().getSimpleName());
         return ResultUtils.error(ErrorCode.SYSTEM_ERROR, "系统错误");
     }
 
     @ExceptionHandler(NotLoginException.class)
-    public BaseResponse<?> notLoginException(NotLoginException e) {
-        log.error("NotLoginException", e);
-        return ResultUtils.error(ErrorCode.NOT_LOGIN_ERROR, e.getMessage());
+    public BaseResponse<?> notLoginException(NotLoginException e, jakarta.servlet.http.HttpServletResponse response) {
+        response.setStatus(401);
+        return ResultUtils.error(ErrorCode.NOT_LOGIN_ERROR, "未登录或登录已失效");
     }
 
     @ExceptionHandler(NotPermissionException.class)
-    public BaseResponse<?> notPermissionExceptionHandler(NotPermissionException e) {
-        log.error("NotPermissionException", e);
-        return ResultUtils.error(ErrorCode.NO_AUTH_ERROR, e.getMessage());
+    public BaseResponse<?> notPermissionExceptionHandler(NotPermissionException e, jakarta.servlet.http.HttpServletResponse response) {
+        response.setStatus(403);
+        return ResultUtils.error(ErrorCode.FORBIDDEN_ERROR);
     }
 
 }
