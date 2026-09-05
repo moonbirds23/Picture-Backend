@@ -19,6 +19,8 @@ import java.util.List;
  * @createDate 2025-05-26 16:11:50
  */
 public interface PictureService extends IService<Picture> {
+    record UploadOutcome(PictureVO picture, boolean created) {}
+    UploadOutcome uploadPictureOutcome(Object inputSource, PictureUploadRequest request, User actor);
     /**
      * 上传图片
      * 1.新增图片

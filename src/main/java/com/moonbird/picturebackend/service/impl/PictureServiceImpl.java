@@ -92,6 +92,13 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
 
     @Override
     public PictureVO uploadPicture(Object inputSource, PictureUploadRequest request, User loginUser) {
+        return uploadPictureOutcome(inputSource, request, loginUser).picture();
+    }
+
+    @Resource private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
+
+    @Override
+    public UploadOutcome uploadPictureOutcome(Object inputSource, PictureUploadRequest request, User loginUser) {
         ThrowUtils.throwIf(inputSource == null, ErrorCode.PARAMS_ERROR, "图片为空");
         ThrowUtils.throwIf(loginUser == null, ErrorCode.NO_AUTH_ERROR);
         Long pictureId = request == null ? null : request.getId();
@@ -119,6 +126,7 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
                 cleanupUploadedObjects(uploaded);
             }
         };
+        java.util.concurrent.atomic.AtomicBoolean created = new java.util.concurrent.atomic.AtomicBoolean();
         Picture result;
         try {
             result = transactionTemplate.execute(status -> {
@@ -132,6 +140,9 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
                                 }
                             }
                         });
+                // Serialize same-owner/hash inserts across processes before querying.
+                jdbcTemplate.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?,0))",
+                        "picture:" + loginUser.getId() + ":" + uploaded.getPicHash());
                 Picture duplicate = lambdaQuery()
                         .eq(Picture::getOwnerUserId, loginUser.getId())
                         .eq(Picture::getPicHash, uploaded.getPicHash())
@@ -164,6 +175,7 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
                 picture.setEditTime(new Date());
                 fillReviewParams(picture, loginUser);
                 ThrowUtils.throwIf(!saveOrUpdate(picture), ErrorCode.OPERATION_ERROR, "图片上传失败");
+                created.set(pictureId == null);
                 if (targetSpaceId != null) {
                     long deltaSize = picture.getPicSize() - (oldPicture == null ? 0 : oldPicture.getPicSize());
                     long deltaCount = oldPicture == null ? 1 : 0;
@@ -194,7 +206,7 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
             throw failure;
         }
         ThrowUtils.throwIf(result == null, ErrorCode.OPERATION_ERROR);
-        return PictureVO.objToVo(result);
+        return new UploadOutcome(PictureVO.objToVo(result), created.get());
     }
 
     @Override

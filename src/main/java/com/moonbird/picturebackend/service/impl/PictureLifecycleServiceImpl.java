@@ -172,6 +172,10 @@ public class PictureLifecycleServiceImpl implements PictureLifecycleService {
         String contentHash = sha256Bytes(bytes);
         String requestHash = sha256Bytes(bytes, actor.getId() + ":" + StrUtil.nullToEmpty(name) + ":" + spaceId);
 
+        if (spaceId != null) {
+            authorization.requireSpace(spaceId, actor, "EDIT");
+        }
+
         Long existingResourceId = beginIdempotency(idempotencyKey, OPERATION_GENERATED, actor.getId(), requestHash);
         if (existingResourceId != null) {
             return requirePicture(existingResourceId);
@@ -189,20 +193,19 @@ public class PictureLifecycleServiceImpl implements PictureLifecycleService {
             return duplicate;
         }
 
-        if (spaceId != null) {
-            authorization.requireSpace(spaceId, actor, "EDIT");
-        }
-
         PictureUploadRequest request = new PictureUploadRequest();
         request.setPicName(name);
         request.setSpaceId(spaceId);
-        PictureVO uploaded = pictureService.uploadPicture(file, request, actor);
+        var outcome = pictureService.uploadPictureOutcome(file, request, actor);
+        PictureVO uploaded = outcome.picture();
 
         Picture picture = requirePicture(uploaded.getId());
-        picture.setSourceType("AI_GENERATED");
-        picture.setVisibility("PRIVATE");
-        picture.setReviewState(STATE_NOT_SUBMITTED);
-        ThrowUtils.throwIf(!pictureService.updateById(picture), ErrorCode.OPERATION_ERROR);
+        if (outcome.created()) {
+            picture.setSourceType("AI_GENERATED");
+            picture.setVisibility("PRIVATE");
+            picture.setReviewState(STATE_NOT_SUBMITTED);
+            ThrowUtils.throwIf(!pictureService.updateById(picture), ErrorCode.OPERATION_ERROR);
+        }
 
         completeIdempotency(idempotencyKey, picture.getId());
         return pictureService.getById(picture.getId());

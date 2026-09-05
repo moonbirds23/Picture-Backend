@@ -41,6 +41,105 @@ class PictureLifecycleConcurrencyIntegrationTest {
     @MockitoBean
     private COSClient cosClient;
 
+    @MockitoBean private com.moonbird.picturebackend.manager.upload.FilePictureUpload uploader;
+    @Resource private com.moonbird.picturebackend.service.PictureService pictures;
+    @Resource private com.moonbird.picturebackend.service.SpaceService spaces;
+
+    private com.moonbird.picturebackend.model.dto.file.UploadPictureResult uploaded(byte[] bytes) throws Exception {
+        var value=new com.moonbird.picturebackend.model.dto.file.UploadPictureResult();
+        String key="picture/race-"+java.util.UUID.randomUUID()+".png";
+        value.setObjectKey(key);value.setUrl("https://cos.invalid/"+key);
+        value.setPicName("race");value.setPicSize((long)bytes.length);value.setPicWidth(1);value.setPicHeight(1);
+        value.setPicScale(1D);value.setPicFormat("png");
+        value.setPicHash(java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes)));
+        return value;
+    }
+
+    @Test
+    void secondDedupeHitPreservesOrdinaryUploadState() throws Exception {
+        User owner=userService.getById(userService.userRegister("race"+System.nanoTime(),"race-password","race-password"));
+        byte[] bytes={6,7,8};
+        var file=new org.springframework.mock.web.MockMultipartFile("file","generated.png","image/png",bytes);
+        var entered=new CountDownLatch(1);var committed=new CountDownLatch(1);
+        org.mockito.Mockito.when(uploader.uploadPicture(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyString()))
+                .thenAnswer(call -> {
+                    var input=(org.springframework.web.multipart.MultipartFile)call.getArgument(0);
+                    if ("generated.png".equals(input.getOriginalFilename())) {
+                        entered.countDown();
+                        assertThat(committed.await(15,TimeUnit.SECONDS)).isTrue();
+                    }
+                    return uploaded(bytes);
+                });
+        try(var executor=Executors.newSingleThreadExecutor()) {
+            var generated=executor.submit(()->pictureLifecycleService.createGenerated(file,"race",null,owner,"race-"+System.nanoTime()));
+            assertThat(entered.await(15,TimeUnit.SECONDS)).isTrue();
+            var ordinary=new org.springframework.mock.web.MockMultipartFile("file","ordinary.png","image/png",bytes);
+            var p=pictures.getById(pictures.uploadPicture(ordinary,new com.moonbird.picturebackend.model.dto.picture.PictureUploadRequest(),owner).getId());
+            jdbcTemplate.update("UPDATE core.picture SET visibility='PUBLIC',review_status='APPROVED' WHERE id=?",p.getId());
+            committed.countDown();
+            var result=generated.get(20,TimeUnit.SECONDS);
+            assertThat(result.getId()).isEqualTo(p.getId());
+            assertThat(result.getSourceType()).isEqualTo("UPLOAD");
+            assertThat(result.getVisibility()).isEqualTo("PUBLIC");
+            assertThat(result.getReviewState()).isEqualTo("APPROVED");
+            jdbcTemplate.update("DELETE FROM core.internal_idempotency WHERE resource_id=?",p.getId());
+            jdbcTemplate.update("DELETE FROM core.picture WHERE id=?",p.getId());
+        } finally { committed.countDown(); }
+    }
+
+    @Test
+    void differentKeysSameHashConcurrentlyReturnOnePicture() throws Exception {
+        User owner=userService.getById(userService.userRegister("hashrace"+System.nanoTime(),"race-password","race-password"));
+        byte[] bytes={9,10,11};
+        var barrier=new java.util.concurrent.CyclicBarrier(2);
+        org.mockito.Mockito.when(uploader.uploadPicture(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyString()))
+                .thenAnswer(call -> {barrier.await(15,TimeUnit.SECONDS);return uploaded(bytes);});
+        try(var executor=Executors.newFixedThreadPool(2)) {
+            var tasks=java.util.stream.IntStream.range(0,2).mapToObj(i -> executor.submit(()->
+                pictureLifecycleService.createGenerated(new org.springframework.mock.web.MockMultipartFile("file","race.png","image/png",bytes),
+                        "race",null,owner,"hash-race-"+owner.getId()+"-"+i).getId())).toList();
+            Long first=tasks.get(0).get(25,TimeUnit.SECONDS);
+            assertThat(tasks.get(1).get(25,TimeUnit.SECONDS)).isEqualTo(first);
+            assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM core.picture WHERE owner_user_id=?",Long.class,owner.getId())).isEqualTo(1L);
+        }
+    }
+
+    @Test
+    void sameGeneratedKeyConcurrentlyCreatesOnlyOnce() throws Exception {
+        User owner=userService.getById(userService.userRegister("keyrace"+System.nanoTime(),"race-password","race-password"));
+        byte[] bytes={12,13,14};
+        org.mockito.Mockito.when(uploader.uploadPicture(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyString()))
+                .thenAnswer(call -> uploaded(bytes));
+        var start=new CountDownLatch(1);
+        try(var pool=Executors.newFixedThreadPool(2)) {
+            var tasks=java.util.stream.IntStream.range(0,2).mapToObj(i -> pool.submit(()-> {
+                start.await();
+                return pictureLifecycleService.createGenerated(new org.springframework.mock.web.MockMultipartFile("file","race.png","image/png",bytes),
+                        "same",null,owner,"same-key-"+owner.getId()).getId();
+            })).toList();
+            start.countDown();
+            assertThat(tasks.get(0).get(25,TimeUnit.SECONDS)).isEqualTo(tasks.get(1).get(25,TimeUnit.SECONDS));
+            org.mockito.Mockito.verify(uploader,org.mockito.Mockito.times(1)).uploadPicture(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyString());
+        }
+    }
+
+    @Test
+    void crossSpaceDedupeReturnsExistingLocationWithoutMovingIt() throws Exception {
+        User owner=userService.getById(userService.userRegister("spacededupe"+System.nanoTime(),"race-password","race-password"));
+        byte[] bytes={15,16,17};
+        org.mockito.Mockito.when(uploader.uploadPicture(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyString()))
+                .thenAnswer(call -> uploaded(bytes));
+        var file=new org.springframework.mock.web.MockMultipartFile("file","race.png","image/png",bytes);
+        Long existing=pictures.uploadPicture(file,new com.moonbird.picturebackend.model.dto.picture.PictureUploadRequest(),owner).getId();
+        var input=new com.moonbird.picturebackend.model.dto.space.SpaceAddRequest();input.setSpaceName("dedupe");input.setSpaceType(1);
+        Long requestedSpace=spaces.addSpace(input,owner);
+        var result=pictureLifecycleService.createGenerated(file,"same",requestedSpace,owner,"space-key-"+owner.getId());
+        assertThat(result.getId()).isEqualTo(existing);
+        assertThat(result.getSpaceId()).isNull();
+        assertThat(result.getSourceType()).isEqualTo("UPLOAD");
+        assertThat(jdbcTemplate.queryForObject("SELECT total_picture_count FROM core.space WHERE id=?",Long.class,requestedSpace)).isZero();
+    }
+
     @Resource
     private UserService userService;
 
