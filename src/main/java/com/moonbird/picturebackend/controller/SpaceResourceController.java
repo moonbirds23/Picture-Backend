@@ -74,8 +74,10 @@ public class SpaceResourceController {
             var space=view(spaceId);
             ThrowUtils.throwIf(!"TEAM".equals(space.get("spaceType")),ErrorCode.PARAMS_ERROR,"个人空间不支持成员管理");
             ThrowUtils.throwIf(String.valueOf(target).equals(String.valueOf(space.get("ownerUserId"))),ErrorCode.FORBIDDEN_ERROR,"不能修改空间所有者成员关系");
-            Long active=jdbc.queryForObject("SELECT COUNT(*) FROM core.app_user WHERE id=? AND status='ACTIVE' AND deleted_at IS NULL",Long.class,target);
-            ThrowUtils.throwIf(active==null || active==0,ErrorCode.NOT_FOUND_ERROR);
+            if (!delete) {
+                Long active=jdbc.queryForObject("SELECT COUNT(*) FROM core.app_user WHERE id=? AND status='ACTIVE' AND deleted_at IS NULL",Long.class,target);
+                ThrowUtils.throwIf(active==null || active==0,ErrorCode.NOT_FOUND_ERROR);
+            }
             if(delete) jdbc.update("DELETE FROM core.space_user WHERE space_id=? AND user_id=?",spaceId,target);
             else if(add) {
                 int inserted=jdbc.update("INSERT INTO core.space_user(space_id,user_id,space_role) VALUES(?,?,?) ON CONFLICT(space_id,user_id) DO NOTHING",spaceId,target,role);

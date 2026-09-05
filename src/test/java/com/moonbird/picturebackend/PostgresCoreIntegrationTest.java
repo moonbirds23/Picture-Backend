@@ -507,6 +507,46 @@ class PostgresCoreIntegrationTest {
                         error -> assertThat(error.getCode()).isEqualTo(40300));
     }
 
+    @Test
+    void unchangedEditKeepsApprovalAndRealEditRequiresReview() {
+        User owner=register("edit_boundary");
+        Picture p=insertPicture(owner.getId(),"PUBLIC","APPROVED","unchanged");
+        var identity=org.mockito.Mockito.mock(com.moonbird.picturebackend.service.IdentityService.class);
+        when(identity.requireCurrent()).thenReturn(owner);
+        var controller=new com.moonbird.picturebackend.controller.PictureResourceController(identity,
+                authorization,pictureService,jdbcTemplate,
+                new org.springframework.transaction.support.TransactionTemplate(transactionManager),null);
+        controller.edit(p.getId(),new com.moonbird.picturebackend.controller.PictureResourceController.Edit(null,null,null,null));
+        controller.edit(p.getId(),new com.moonbird.picturebackend.controller.PictureResourceController.Edit(p.getName(),null,null,List.of()));
+        assertThat(pictureService.getById(p.getId()).getReviewState()).isEqualTo("APPROVED");
+        controller.edit(p.getId(),new com.moonbird.picturebackend.controller.PictureResourceController.Edit("changed",null,null,null));
+        assertThat(pictureService.getById(p.getId()).getReviewState()).isEqualTo("PENDING");
+    }
+
+    @Resource private com.moonbird.picturebackend.service.ResourceAuthorizationService authorization;
+
+    @Test
+    void disabledAndSoftDeletedMembersCanBeRemovedButOwnerCannot() {
+        User owner=register("space_boundary");
+        User member=register("removed_member");
+        var input=new SpaceAddRequest();input.setSpaceName("boundary");input.setSpaceType(1);
+        Long spaceId=spaceService.addSpace(input,owner);
+        var identity=org.mockito.Mockito.mock(com.moonbird.picturebackend.service.IdentityService.class);
+        when(identity.requireCurrent()).thenReturn(owner);
+        var controller=new com.moonbird.picturebackend.controller.SpaceResourceController(identity,authorization,
+                spaceService,jdbcTemplate,new org.springframework.transaction.support.TransactionTemplate(transactionManager));
+        controller.add(spaceId,new com.moonbird.picturebackend.controller.SpaceResourceController.Member(member.getId(),"VIEWER"));
+        jdbcTemplate.update("UPDATE core.app_user SET status='DISABLED' WHERE id=?",member.getId());
+        controller.remove(spaceId,member.getId());
+        jdbcTemplate.update("UPDATE core.app_user SET status='ACTIVE' WHERE id=?",member.getId());
+        assertThatThrownBy(()->authorization.requireSpace(spaceId,member,"VIEW")).isInstanceOf(BusinessException.class);
+        controller.add(spaceId,new com.moonbird.picturebackend.controller.SpaceResourceController.Member(member.getId(),"VIEWER"));
+        jdbcTemplate.update("UPDATE core.app_user SET deleted_at=CURRENT_TIMESTAMP WHERE id=?",member.getId());
+        controller.remove(spaceId,member.getId());
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM core.space_user WHERE space_id=? AND user_id=?",Long.class,spaceId,member.getId())).isZero();
+        assertThatThrownBy(()->controller.remove(spaceId,owner.getId())).isInstanceOf(BusinessException.class);
+    }
+
     private User register(String prefix) {
         String account = prefix.replace('-', '_') + System.nanoTime();
         Long id = userService.userRegister(account, "c3-password", "c3-password");

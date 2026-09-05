@@ -98,6 +98,12 @@ public class PictureResourceController {
         transactions.executeWithoutResult(tx -> {
             jdbc.queryForList("SELECT id FROM core.picture WHERE id=? FOR UPDATE",pictureId);
             Picture p=authorization.requirePicture(pictureId,actor,"EDIT");
+            boolean changed = (input.name()!=null && !Objects.equals(input.name(),p.getName()))
+                    || (input.introduction()!=null && !Objects.equals(input.introduction(),p.getIntroduction()))
+                    || (input.category()!=null && !Objects.equals(input.category(),p.getCategory()))
+                    || (input.tags()!=null && !input.tags().equals(p.getTags()==null ? List.of()
+                        : cn.hutool.json.JSONUtil.toList(p.getTags(),String.class)));
+            if (!changed) return;
             Picture update=new Picture(); update.setId(pictureId);
             update.setName(input.name()); update.setIntroduction(input.introduction()); update.setCategory(input.category());
             if (input.tags()!=null) update.setTags(cn.hutool.json.JSONUtil.toJsonStr(input.tags()));
