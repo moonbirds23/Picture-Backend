@@ -322,6 +322,19 @@ public class PictureLifecycleServiceImpl implements PictureLifecycleService {
                 """, resourceId, key);
     }
 
+    @Override
+    public GeneratedRequestStatus generatedRequestStatus(String key,User actor){
+        ThrowUtils.throwIf(StrUtil.isBlank(key) || actor==null,ErrorCode.PARAMS_ERROR);
+        var rows=jdbcTemplate.queryForList("""
+                SELECT status,resource_id FROM core.internal_idempotency
+                WHERE idempotency_key=? AND operation=? AND actor_user_id=?
+                """,key,OPERATION_GENERATED,actor.getId());
+        ThrowUtils.throwIf(rows.isEmpty(),ErrorCode.NOT_FOUND_ERROR);
+        var row=rows.getFirst();
+        Object id=row.get("resource_id");
+        return new GeneratedRequestStatus((String)row.get("status"),id==null?null:((Number)id).longValue());
+    }
+
     // ------------------------------------------------------------------
     // hashing
     // ------------------------------------------------------------------

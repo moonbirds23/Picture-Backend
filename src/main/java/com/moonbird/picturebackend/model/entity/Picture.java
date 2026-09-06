@@ -7,6 +7,7 @@ import java.util.Date;
 @Data
 @TableName(value="core.picture", autoResultMap=true)
 public class Picture implements java.io.Serializable {
+    private Long resourceVersion;
     @TableId(type=IdType.AUTO)
     private Long id;
     private String name;

@@ -103,6 +103,12 @@ class PostgresCoreIntegrationTest {
     private PictureLifecycleService pictureLifecycleService;
 
     @Resource
+    private com.moonbird.picturebackend.service.ObjectCleanupService objectCleanupService;
+
+    @Resource
+    private com.moonbird.picturebackend.manager.CosManager cosManager;
+
+    @Resource
     private SpaceUserMapper spaceUserMapper;
 
     @Resource
@@ -397,6 +403,31 @@ class PostgresCoreIntegrationTest {
                 .andExpect(status().isForbidden())
                 .andExpect(jsonPath("$.code").value(ErrorCode.FORBIDDEN_ERROR.getCode()));
 
+        String actorToken=token(actor);
+        mockMvc.perform(multipart("/internal/v1/pictures/generated").file(file)
+                        .param("name","gen-http")
+                        .header("Authorization","Bearer "+actorToken)
+                        .header("X-Internal-Token","test-internal-token")
+                        .header("X-Actor-User-Id",String.valueOf(actor.getId()+1))
+                        .header("X-Idempotency-Key","gen-http-wrong-actor"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(ErrorCode.FORBIDDEN_ERROR.getCode()));
+
+        mockMvc.perform(multipart("/internal/v1/pictures/generated").file(file)
+                        .param("name","gen-http")
+                        .header("Authorization","Bearer "+actorToken)
+                        .header("X-Internal-Token","test-internal-token")
+                        .header("X-Actor-User-Id",String.valueOf(actor.getId()))
+                        .header("X-Idempotency-Key","gen-http-key"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(0));
+        mockMvc.perform(get("/internal/v1/pictures/generated/status")
+                        .header("Authorization","Bearer "+actorToken)
+                        .header("X-Internal-Token","test-internal-token")
+                        .header("X-Actor-User-Id",actor.getId())
+                        .header("X-Idempotency-Key","gen-http-key"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data.status").value("SUCCEEDED"))
+                .andExpect(jsonPath("$.data.pictureId").isString());
+
         // Wrong token is rejected.
         mockMvc.perform(multipart("/internal/v1/pictures/generated").file(file)
                         .param("name", "gen")
@@ -523,6 +554,99 @@ class PostgresCoreIntegrationTest {
         assertThat(pictureService.getById(p.getId()).getReviewState()).isEqualTo("PENDING");
     }
 
+    @Test
+    void durableCleanupRetriesAfterFailureAndIsIdempotent() {
+        String key="picture/retry-"+System.nanoTime()+".png";
+        org.mockito.Mockito.doThrow(new IllegalStateException("cos unavailable"))
+                .doNothing().when(cosClient).deleteObject(anyString(),org.mockito.ArgumentMatchers.eq(key));
+        objectCleanupService.enqueue("TEST",key);
+        objectCleanupService.processKeys(key);
+        assertThat(jdbcTemplate.queryForMap("SELECT status,attempt_count FROM core.object_cleanup_task WHERE object_key=?",key))
+                .containsEntry("status","PENDING").containsEntry("attempt_count",1);
+        jdbcTemplate.update("UPDATE core.object_cleanup_task SET next_attempt_at=now() WHERE object_key=?",key);
+        objectCleanupService.processDue();
+        assertThat(jdbcTemplate.queryForObject("SELECT status FROM core.object_cleanup_task WHERE object_key=?",String.class,key))
+                .isEqualTo("DONE");
+        objectCleanupService.processDue();
+        org.mockito.Mockito.verify(cosClient,org.mockito.Mockito.times(2)).deleteObject(anyString(),org.mockito.ArgumentMatchers.eq(key));
+    }
+
+    @Test
+    void cleanupRetainsLiveReferenceAndCanBeReenqueuedAfterDeletion() {
+        User owner=register("cleanup-retain");
+        Picture live=insertPicture(owner.getId(),"PRIVATE","NOT_SUBMITTED","retained-"+System.nanoTime());
+        String key=live.getObjectKey();
+        objectCleanupService.enqueue("TEST",key);objectCleanupService.processKeys(key);
+        assertThat(jdbcTemplate.queryForObject("SELECT status FROM core.object_cleanup_task WHERE object_key=?",String.class,key))
+                .isEqualTo("RETAINED");
+        verify(cosClient,org.mockito.Mockito.never()).deleteObject(anyString(),org.mockito.ArgumentMatchers.eq(key));
+        pictureService.removeById(live.getId());
+        objectCleanupService.enqueue("TEST_AFTER_DELETE",key);objectCleanupService.processKeys(key);
+        assertThat(jdbcTemplate.queryForObject("SELECT status FROM core.object_cleanup_task WHERE object_key=?",String.class,key))
+                .isEqualTo("DONE");
+        verify(cosClient).deleteObject(anyString(),org.mockito.ArgumentMatchers.eq(key));
+    }
+
+    @Test
+    void internalGalleryFinalAuthorizationAndContentUseCurrentActor() throws Exception {
+        User actor=register("gallery-actor"),other=register("gallery-other");
+        Picture own=insertPicture(actor.getId(),"PRIVATE","NOT_SUBMITTED","own-auth");
+        Picture forbidden=insertPicture(other.getId(),"PRIVATE","NOT_SUBMITTED","foreign-auth");
+        Picture published=insertPicture(other.getId(),"PUBLIC","APPROVED","public-auth");
+        String bearer=token(actor);
+        mockMvc.perform(post("/internal/v1/pictures/batch-authorize")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header("Authorization","Bearer "+bearer)
+                        .header("X-Internal-Token","test-internal-token")
+                        .header("X-Actor-User-Id",actor.getId())
+                        .content("{\"pictureIds\":["+own.getId()+","+forbidden.getId()+","+published.getId()+"],\"operation\":\"REFERENCE\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.length()").value(2))
+                .andExpect(jsonPath("$.data[0].id").value(own.getId()))
+                .andExpect(jsonPath("$.data[1].id").value(published.getId()));
+
+        mockMvc.perform(post("/internal/v1/pictures/"+own.getId()+"/profile-status")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header("Authorization","Bearer "+bearer)
+                        .header("X-Internal-Token","test-internal-token")
+                        .header("X-Actor-User-Id",actor.getId())
+                        .content("{\"sourceVersion\":1,\"profileStatus\":\"READY\",\"vectorStatus\":\"READY\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(0));
+        mockMvc.perform(post("/internal/v1/pictures/batch-authorize")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header("Authorization","Bearer "+bearer)
+                        .header("X-Internal-Token","test-internal-token")
+                        .header("X-Actor-User-Id",actor.getId())
+                        .content("{\"pictureIds\":["+own.getId()+"],\"operation\":\"REFERENCE\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.data[0].profileStatus").value("READY"))
+                .andExpect(jsonPath("$.data[0].vectorStatus").value("READY"));
+        mockMvc.perform(post("/internal/v1/pictures/"+own.getId()+"/profile-status")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .header("Authorization","Bearer "+bearer)
+                        .header("X-Internal-Token","test-internal-token")
+                        .header("X-Actor-User-Id",actor.getId())
+                        .content("{\"sourceVersion\":999,\"profileStatus\":\"READY\",\"vectorStatus\":\"READY\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(ErrorCode.CONFLICT_ERROR.getCode()));
+
+        var object=new com.qcloud.cos.model.COSObject();
+        var metadata=new com.qcloud.cos.model.ObjectMetadata();metadata.setContentType("image/png");object.setObjectMetadata(metadata);
+        object.setObjectContent(new com.qcloud.cos.model.COSObjectInputStream(
+                new java.io.ByteArrayInputStream(new byte[]{1,2,3}),
+                org.mockito.Mockito.mock(org.apache.http.client.methods.HttpRequestBase.class)));
+        when(cosClient.getObject(org.mockito.ArgumentMatchers.any(com.qcloud.cos.model.GetObjectRequest.class))).thenReturn(object);
+        mockMvc.perform(get("/internal/v1/pictures/"+own.getId()+"/content")
+                        .header("Authorization","Bearer "+bearer)
+                        .header("X-Internal-Token","test-internal-token")
+                        .header("X-Actor-User-Id",actor.getId()))
+                .andExpect(status().isOk()).andExpect(result->assertThat(result.getResponse().getContentAsByteArray()).containsExactly(1,2,3));
+        mockMvc.perform(get("/internal/v1/pictures/"+forbidden.getId()+"/content")
+                        .header("Authorization","Bearer "+bearer)
+                        .header("X-Internal-Token","test-internal-token")
+                        .header("X-Actor-User-Id",actor.getId()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.NOT_FOUND_ERROR.getCode()));
+    }
+
     @Resource private com.moonbird.picturebackend.service.ResourceAuthorizationService authorization;
 
     @Test
@@ -551,6 +675,15 @@ class PostgresCoreIntegrationTest {
         String account = prefix.replace('-', '_') + System.nanoTime();
         Long id = userService.userRegister(account, "c3-password", "c3-password");
         return userService.getById(id);
+    }
+
+    private String token(User user) throws Exception {
+        String body=mockMvc.perform(post("/api/v1/auth/login")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"account\":\""+user.getUserAccount()+"\",\"password\":\"c3-password\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(0))
+                .andReturn().getResponse().getContentAsString();
+        return new com.fasterxml.jackson.databind.ObjectMapper().readTree(body).path("data").path("token").asText();
     }
 
     private void promoteAdmin(User user) {

@@ -83,6 +83,9 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
     private CosManager cosManager;
 
     @Resource
+    private com.moonbird.picturebackend.service.ObjectCleanupService objectCleanupService;
+
+    @Resource
     private TransactionTemplate transactionTemplate;
     @Autowired
     private PictureMapper pictureMapper;
@@ -187,15 +190,12 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
                     ThrowUtils.throwIf(!updated, ErrorCode.OPERATION_ERROR, "空间额度不足");
                 }
                 if (oldPicture != null) {
+                    objectCleanupService.enqueue("PICTURE_REPLACED",oldPicture.getObjectKey(),oldPicture.getThumbnailObjectKey());
                     org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
                             new org.springframework.transaction.support.TransactionSynchronization() {
                                 @Override
                                 public void afterCommit() {
-                                    try {
-                                        clearPicture(oldPicture);
-                                    } catch (RuntimeException failure) {
-                                        log.error("COS_OLD_OBJECT_CLEANUP_REQUIRED pictureId={}", oldPicture.getId());
-                                    }
+                                    objectCleanupService.processKeys(oldPicture.getObjectKey(),oldPicture.getThumbnailObjectKey());
                                 }
                             });
                 }
@@ -429,23 +429,13 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
     @Async
     @Override
     public void clearPicture(Picture oldPicture) {
-        String mainKey = oldPicture.getObjectKey();
-        String thumbnailKey = oldPicture.getThumbnailObjectKey();
-        for (String key : Arrays.asList(mainKey, thumbnailKey)) {
-            if (StrUtil.isBlank(key)) {
-                continue;
-            }
-            // Even ONE remaining live reference must protect the object from deletion.
-            long references = lambdaQuery().and(q -> q.eq(Picture::getObjectKey, key)
-                    .or().eq(Picture::getThumbnailObjectKey, key)).count();
-            if (references == 0) {
-                cosManager.cleanupObjects(key);
-            }
-        }
+        objectCleanupService.enqueue("PICTURE_CLEARED",oldPicture.getObjectKey(),oldPicture.getThumbnailObjectKey());
+        objectCleanupService.processKeys(oldPicture.getObjectKey(),oldPicture.getThumbnailObjectKey());
     }
 
     private void cleanupUploadedObjects(UploadPictureResult uploadResult) {
-        cosManager.cleanupObjects(uploadResult.getObjectKey(), uploadResult.getThumbnailObjectKey());
+        List<String> failed=cosManager.cleanupObjects(uploadResult.getObjectKey(), uploadResult.getThumbnailObjectKey());
+        objectCleanupService.enqueueRequiresNew("UPLOAD_ROLLBACK",failed);
     }
 
 
@@ -496,17 +486,15 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
                         .update();
                 ThrowUtils.throwIf(!update, ErrorCode.OPERATION_ERROR, "额度更新失败");
             }
-            return true;
-        });
-        // 异步清理文件
-        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            objectCleanupService.enqueue("PICTURE_DELETED",oldPicture.getObjectKey(),oldPicture.getThumbnailObjectKey());
             org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
                     new org.springframework.transaction.support.TransactionSynchronization() {
-                        @Override public void afterCommit() { clearPicture(oldPicture); }
+                        @Override public void afterCommit(){
+                            objectCleanupService.processKeys(oldPicture.getObjectKey(),oldPicture.getThumbnailObjectKey());
+                        }
                     });
-        } else {
-            this.clearPicture(oldPicture);
-        }
+            return true;
+        });
 
     }
 

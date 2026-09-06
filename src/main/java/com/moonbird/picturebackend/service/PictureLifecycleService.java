@@ -48,4 +48,7 @@ public interface PictureLifecycleService {
      * hit returns the existing row without rewriting its source type.
      */
     Picture createGenerated(MultipartFile file, String name, Long spaceId, User actor, String idempotencyKey) throws Exception;
+
+    record GeneratedRequestStatus(String status,Long pictureId) {}
+    GeneratedRequestStatus generatedRequestStatus(String idempotencyKey,User actor);
 }
