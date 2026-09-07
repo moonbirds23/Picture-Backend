@@ -39,12 +39,17 @@ public class ResourceAuthorizationService {
         Picture picture = pictures.selectById(id);
         ThrowUtils.throwIf(picture == null || picture.getDeletedAt() != null, ErrorCode.NOT_FOUND_ERROR);
         boolean owner = actor != null && actor.getId().equals(picture.getOwnerUserId());
+        boolean platformAdmin = actor != null && "ADMIN".equals(actor.getRole());
+        boolean moderationView = platformAdmin && "PUBLIC".equals(picture.getVisibility())
+                && "PENDING".equals(picture.getReviewState());
         String role = spaceRole(picture.getSpaceId(), actor);
         boolean allowed = switch (operation) {
-            case "VIEW", "REFERENCE" -> owner || role != null ||
+            case "VIEW" -> owner || moderationView || role != null ||
+                    ("PUBLIC".equals(picture.getVisibility()) && "APPROVED".equals(picture.getReviewState()));
+            case "REFERENCE" -> owner || role != null ||
                     ("PUBLIC".equals(picture.getVisibility()) && "APPROVED".equals(picture.getReviewState()));
             case "EDIT" -> owner || "EDITOR".equals(role) || "ADMIN".equals(role);
-            case "DELETE" -> owner || "ADMIN".equals(role) || (actor != null && "ADMIN".equals(actor.getRole()));
+            case "DELETE" -> owner || "ADMIN".equals(role) || platformAdmin;
             case "PUBLISH" -> owner;
             default -> false;
         };
@@ -52,4 +57,3 @@ public class ResourceAuthorizationService {
         return picture;
     }
 }
-
