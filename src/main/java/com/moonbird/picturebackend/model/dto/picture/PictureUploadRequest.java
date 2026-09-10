@@ -1,5 +1,6 @@
 package com.moonbird.picturebackend.model.dto.picture;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import lombok.Data;
 
 import java.io.Serializable;
@@ -21,6 +22,16 @@ public class PictureUploadRequest implements Serializable {
     private String picName;
 
     private String fileUrl;
+
+    /** Trusted server-side routing hint; never accepted from external JSON. */
+    @JsonIgnore
+    private String moderationScene;
+    @JsonIgnore
+    private String introduction;
+    @JsonIgnore
+    private String category;
+    @JsonIgnore
+    private java.util.List<String> tags;
 
     private static final long serialVersionID = 1L;
 }

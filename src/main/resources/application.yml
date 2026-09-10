@@ -6,6 +6,11 @@ spring:
   application:
     name: moonBird23-picture-backend
 
+  servlet:
+    multipart:
+      max-file-size: ${UPLOAD_MAX_IMAGE_SIZE:10MB}
+      max-request-size: ${UPLOAD_MAX_REQUEST_SIZE:12MB}
+
   datasource:
     driver-class-name: org.postgresql.Driver
     url: ${DB_URL:jdbc:postgresql://localhost:5432/picture_ai}
@@ -31,6 +36,30 @@ spring:
 internal:
   service:
     token: ${INTERNAL_SERVICE_TOKEN:}
+
+app:
+  health:
+    external-cache-ttl: ${CORE_HEALTH_EXTERNAL_CACHE_TTL:1m}
+  upload:
+    max-image-size: ${UPLOAD_MAX_IMAGE_SIZE:10MB}
+    allowed-mime-types: image/jpeg,image/png,image/webp
+
+content:
+  safety:
+    enabled: ${CONTENT_SAFETY_ENABLED:false}
+    policy-version: ${CONTENT_SAFETY_POLICY_VERSION:g1-v1}
+    timeout: ${CONTENT_SAFETY_TIMEOUT:10s}
+    pass-cache-ttl: ${CONTENT_SAFETY_PASS_CACHE_TTL:5m}
+    max-text-chars: ${CONTENT_SAFETY_MAX_TEXT_CHARS:10000}
+    tencent:
+      secret-id: ${TENCENTCLOUD_SECRET_ID:}
+      secret-key: ${TENCENTCLOUD_SECRET_KEY:}
+      region: ${TENCENTCLOUD_REGION:}
+      tms-biz-type-ai-input: ${TENCENT_TMS_BIZ_TYPE_AI_INPUT:}
+      ims-biz-type-gallery-upload: ${TENCENT_IMS_BIZ_TYPE_GALLERY_UPLOAD:}
+      ims-biz-type-controlled-import: ${TENCENT_IMS_BIZ_TYPE_CONTROLLED_IMPORT:}
+      ims-biz-type-generated-image: ${TENCENT_IMS_BIZ_TYPE_GENERATED_IMAGE:}
+      ims-biz-type-publication: ${TENCENT_IMS_BIZ_TYPE_PUBLICATION:}
 
 aliYunAi:
   apiKey: ${ALIYUN_API_KEY:}

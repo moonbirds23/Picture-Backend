@@ -9,6 +9,9 @@ internal:
     token: test-internal-token
 
 management:
+  endpoint:
+    health:
+      validate-group-membership: false
   health:
     db:
       enabled: false

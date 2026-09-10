@@ -20,11 +20,11 @@ public class ExternalIdentityGuard implements WebMvcConfigurer {
                 String path = request.getRequestURI();
                 if (java.util.Set.of("/api/v1/auth/login", "/api/v1/auth/register", "/api/v1/health").contains(path)) return true;
                 if ("GET".equals(request.getMethod()) &&
-                        ("/api/v1/pictures/public".equals(path) || path.matches("/api/v1/pictures/[0-9]+(/content)?"))) return true;
+                        ("/api/v1/pictures/public".equals(path)
+                                || path.matches("/api/v1/pictures/[0-9]+(/content|/thumbnail)?"))) return true;
                 identity.requireCurrent();
                 return true;
             }
         }).addPathPatterns("/api/v1/**").order(-100);
     }
 }
-

@@ -16,6 +16,7 @@ import com.moonbird.picturebackend.exception.ThrowUtils;
 import com.moonbird.picturebackend.manager.CosManager;
 import com.moonbird.picturebackend.manager.upload.FilePictureUpload;
 import com.moonbird.picturebackend.manager.upload.PictureUploadTemplate;
+import com.moonbird.picturebackend.manager.upload.PictureFileValidator;
 import com.moonbird.picturebackend.manager.upload.UrlPictureUpload;
 import com.moonbird.picturebackend.model.dto.picture.*;
 import com.moonbird.picturebackend.model.dto.file.UploadPictureResult;
@@ -25,6 +26,11 @@ import com.moonbird.picturebackend.model.entity.User;
 import com.moonbird.picturebackend.model.enums.PictureReviewStatusEnum;
 import com.moonbird.picturebackend.model.vo.PictureVO;
 import com.moonbird.picturebackend.model.vo.UserVO;
+import com.moonbird.picturebackend.moderation.ContentModerationService;
+import com.moonbird.picturebackend.moderation.ModerationDecision;
+import com.moonbird.picturebackend.moderation.ModerationRequest;
+import com.moonbird.picturebackend.moderation.ModerationScene;
+import com.moonbird.picturebackend.moderation.ModerationPolicy;
 import com.moonbird.picturebackend.service.PictureService;
 import com.moonbird.picturebackend.mapper.PictureMapper;
 import com.moonbird.picturebackend.service.SpaceService;
@@ -41,6 +47,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.multipart.MultipartFile;
 
 import jakarta.annotation.Resource;
 import jakarta.servlet.http.HttpServletRequest;
@@ -72,6 +79,7 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
 
     @Resource
     private FilePictureUpload filePictureUpload;
+    @Resource private PictureFileValidator pictureFileValidator;
 
     @Resource
     private UrlPictureUpload urlPictureUpload;
@@ -100,10 +108,36 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
 
     @Resource private org.springframework.jdbc.core.JdbcTemplate jdbcTemplate;
 
+    @Resource private ContentModerationService contentModerationService;
+    @Resource private ModerationPolicy moderationPolicy;
+
     @Override
     public UploadOutcome uploadPictureOutcome(Object inputSource, PictureUploadRequest request, User loginUser) {
         ThrowUtils.throwIf(inputSource == null, ErrorCode.PARAMS_ERROR, "图片为空");
         ThrowUtils.throwIf(loginUser == null, ErrorCode.NO_AUTH_ERROR);
+        // Public upload accepts bytes only. Controlled external imports are fetched by the
+        // trusted AI service and arrive at the internal lifecycle endpoint as multipart bytes.
+        ThrowUtils.throwIf(!(inputSource instanceof MultipartFile), ErrorCode.PARAMS_ERROR,
+                "仅支持直接上传图片文件");
+        MultipartFile sourceFile = (MultipartFile) inputSource;
+        pictureFileValidator.validate(sourceFile);
+        byte[] moderationBytes;
+        try {
+            moderationBytes = sourceFile.getBytes();
+        } catch (IOException exception) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "无法读取上传图片");
+        }
+        String moderationHash = sha256(moderationBytes);
+        ModerationScene moderationScene = moderationScene(request);
+        ModerationRequest moderationRequest = new ModerationRequest(loginUser.getId(), moderationScene,
+                "upload:" + moderationHash.substring(0, 24), null, null, moderationHash,
+                Optional.ofNullable(sourceFile.getContentType()).orElse("application/octet-stream"),
+                moderationBytes);
+        var moderation = contentModerationService.assessAndRecord(moderationRequest);
+        var action = moderationPolicy.action(moderationScene, moderation.result().decision());
+        if (action == ModerationPolicy.Action.REJECT) {
+            throw new BusinessException(moderationPolicy.rejectionCode(moderation.result().decision()));
+        }
         Long pictureId = request == null ? null : request.getId();
         Picture oldPicture = pictureId == null ? null : getById(pictureId);
         if (pictureId != null) {
@@ -162,6 +196,13 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
                 picture.setThumbnailUrl(uploaded.getThumbnailUrl());
                 picture.setName(request != null && StrUtil.isNotBlank(request.getPicName())
                         ? request.getPicName() : uploaded.getPicName());
+                if (request != null) {
+                    picture.setIntroduction(request.getIntroduction());
+                    picture.setCategory(request.getCategory());
+                    if (request.getTags() != null) {
+                        picture.setTags(JSONUtil.toJsonStr(request.getTags()));
+                    }
+                }
                 picture.setPicSize(uploaded.getPicSize());
                 picture.setPicWidth(uploaded.getPicWidth());
                 picture.setPicHeight(uploaded.getPicHeight());
@@ -175,9 +216,13 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
                 picture.setPicHash(uploaded.getPicHash());
                 picture.setSourceType(inputSource instanceof String ? "URL_IMPORT" : "UPLOAD");
                 picture.setStorageLocation("MAIN");
+                picture.setVisibility("PRIVATE");
                 picture.setEditTime(new Date());
                 fillReviewParams(picture, loginUser);
                 ThrowUtils.throwIf(!saveOrUpdate(picture), ErrorCode.OPERATION_ERROR, "图片上传失败");
+                Picture persisted = getById(picture.getId());
+                contentModerationService.bindPictureFact(moderationRequest, picture.getId(),
+                        persisted.getResourceVersion(), moderation);
                 created.set(pictureId == null);
                 if (targetSpaceId != null) {
                     long deltaSize = picture.getPicSize() - (oldPicture == null ? 0 : oldPicture.getPicSize());
@@ -207,6 +252,28 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
         }
         ThrowUtils.throwIf(result == null, ErrorCode.OPERATION_ERROR);
         return new UploadOutcome(PictureVO.objToVo(result), created.get());
+    }
+
+    private ModerationScene moderationScene(PictureUploadRequest request) {
+        if (request == null || StrUtil.isBlank(request.getModerationScene())) {
+            return ModerationScene.GALLERY_UPLOAD;
+        }
+        try {
+            ModerationScene scene = ModerationScene.valueOf(request.getModerationScene());
+            ThrowUtils.throwIf(scene.contentKind() != ModerationScene.ContentKind.IMAGE,
+                    ErrorCode.PARAMS_ERROR, "非法图片审核场景");
+            return scene;
+        } catch (IllegalArgumentException exception) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "非法图片审核场景");
+        }
+    }
+
+    private String sha256(byte[] bytes) {
+        try {
+            return HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (java.security.NoSuchAlgorithmException exception) {
+            throw new BusinessException(ErrorCode.SYSTEM_ERROR, "无法计算图片摘要");
+        }
     }
 
     @Override

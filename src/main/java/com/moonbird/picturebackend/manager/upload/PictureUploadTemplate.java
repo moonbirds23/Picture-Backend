@@ -34,8 +34,8 @@ public abstract class PictureUploadTemplate {
         try {
             file = File.createTempFile("picture-upload-", ".tmp");
             processFile(inputSource, file);
-            ThrowUtils.throwIf(file.length() == 0 || file.length() > 2 * 1024 * 1024L,
-                    ErrorCode.PARAMS_ERROR, "图片大小必须在 1 字节至 2MB 之间");
+            ThrowUtils.throwIf(file.length() == 0,
+                    ErrorCode.PARAMS_ERROR, "图片文件不能为空");
             String picHash = sha256(file);
             uploadAttempted = true;
             PutObjectResult response = cosManager.putPictureObject(uploadPath, file);

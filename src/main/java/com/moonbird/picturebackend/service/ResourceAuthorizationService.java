@@ -3,6 +3,7 @@ package com.moonbird.picturebackend.service;
 import com.moonbird.picturebackend.exception.*;
 import com.moonbird.picturebackend.mapper.*;
 import com.moonbird.picturebackend.model.entity.*;
+import com.moonbird.picturebackend.config.ContentSafetyProperties;
 import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
@@ -14,6 +15,7 @@ public class ResourceAuthorizationService {
     private final PictureMapper pictures;
     private final SpaceMapper spaces;
     private final JdbcTemplate jdbc;
+    private final ContentSafetyProperties contentSafety;
 
     public String spaceRole(Long spaceId, User actor) {
         if (spaceId == null || actor == null) return null;
@@ -42,18 +44,29 @@ public class ResourceAuthorizationService {
         boolean platformAdmin = actor != null && "ADMIN".equals(actor.getRole());
         boolean moderationView = platformAdmin && "PUBLIC".equals(picture.getVisibility())
                 && "PENDING".equals(picture.getReviewState());
+        boolean machinePass = validMachineModeration(picture);
         String role = spaceRole(picture.getSpaceId(), actor);
         boolean allowed = switch (operation) {
             case "VIEW" -> owner || moderationView || role != null ||
-                    ("PUBLIC".equals(picture.getVisibility()) && "APPROVED".equals(picture.getReviewState()));
-            case "REFERENCE" -> owner || role != null ||
-                    ("PUBLIC".equals(picture.getVisibility()) && "APPROVED".equals(picture.getReviewState()));
-            case "EDIT" -> owner || "EDITOR".equals(role) || "ADMIN".equals(role);
+                    (machinePass && "PUBLIC".equals(picture.getVisibility()) && "APPROVED".equals(picture.getReviewState()));
+            case "CONTENT" -> (platformAdmin && "PENDING".equals(picture.getReviewState()))
+                    || (machinePass && (owner || role != null
+                    || ("PUBLIC".equals(picture.getVisibility()) && "APPROVED".equals(picture.getReviewState()))));
+            case "REFERENCE" -> machinePass && (owner || role != null ||
+                    ("PUBLIC".equals(picture.getVisibility()) && "APPROVED".equals(picture.getReviewState())));
+            case "EDIT" -> owner || platformAdmin || "EDITOR".equals(role) || "ADMIN".equals(role);
             case "DELETE" -> owner || "ADMIN".equals(role) || platformAdmin;
             case "PUBLISH" -> owner;
             default -> false;
         };
         ThrowUtils.throwIf(!allowed, ErrorCode.NOT_FOUND_ERROR);
         return picture;
+    }
+
+    public boolean validMachineModeration(Picture picture) {
+        return picture != null
+                && "PASS".equals(picture.getModerationState())
+                && Objects.equals(picture.getResourceVersion(), picture.getModeratedResourceVersion())
+                && Objects.equals(contentSafety.getPolicyVersion(), picture.getModerationPolicyVersion());
     }
 }

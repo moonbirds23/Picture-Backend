@@ -31,6 +31,10 @@ public class Picture implements java.io.Serializable {
     private String visibility;
     @TableField("review_status")
     private String reviewState;
+    private String moderationState;
+    private Long moderatedResourceVersion;
+    private String moderationPolicyVersion;
+    private Date moderatedAt;
     @TableField(fill=FieldFill.INSERT)
     private Date createdAt;
     @TableField(fill=FieldFill.INSERT_UPDATE)

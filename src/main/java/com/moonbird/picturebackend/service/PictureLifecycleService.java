@@ -47,8 +47,22 @@ public interface PictureLifecycleService {
      * are {@code PRIVATE + NOT_SUBMITTED + AI_GENERATED}; a same-owner hash
      * hit returns the existing row without rewriting its source type.
      */
-    Picture createGenerated(MultipartFile file, String name, Long spaceId, User actor, String idempotencyKey) throws Exception;
+    default Picture createGenerated(MultipartFile file, String name, Long spaceId, User actor,
+                                    String idempotencyKey) throws Exception {
+        return createGenerated(file, name, spaceId, actor, idempotencyKey, new Provenance(null,null,null,null,null,null,null));
+    }
+    Picture createGenerated(MultipartFile file, String name, Long spaceId, User actor, String idempotencyKey,
+                            Provenance provenance) throws Exception;
+
+    /**
+     * Persists bytes fetched by the trusted AI service for an allowlisted external asset.
+     * The core service never accepts or fetches a caller-provided URL.
+     */
+    Picture createImported(MultipartFile file, String provider, String assetId, String name,
+                           Long spaceId, User actor, String idempotencyKey) throws Exception;
 
     record GeneratedRequestStatus(String status,Long pictureId) {}
+    record Provenance(String provider,String providerAssetId,String model,String providerRequestId,
+                      java.util.UUID conversationId,java.util.UUID turnId,String promptSha256) {}
     GeneratedRequestStatus generatedRequestStatus(String idempotencyKey,User actor);
 }

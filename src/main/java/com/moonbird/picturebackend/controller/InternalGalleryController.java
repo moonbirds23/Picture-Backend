@@ -20,9 +20,64 @@ public class InternalGalleryController {
     private final PictureService pictures;
     private final CosManager cos;
     private final JdbcTemplate jdbc;
+    private final com.moonbird.picturebackend.config.ContentSafetyProperties contentSafety;
     public record Batch(List<Long> pictureIds,String operation){}
-    public record Catalog(int offset,int limit,String keyword,String category,List<String> tags,Boolean favoritedOnly,String sourceType){}
+    public record Catalog(int offset,int limit,String keyword,String category,List<String> tags,Boolean favoritedOnly,String sourceType,String scope,List<Long> pictureIds){}
     public record ProfileStatus(Long sourceVersion,String profileStatus,String vectorStatus){}
+
+    /** Explicit recall scopes of the AI gallery surfaces (launch-plan §5.2). */
+    public enum CatalogScope { PERSONAL_OWNED, PERSONAL_FAVORITES, EXPLICIT_IDS }
+
+    /**
+     * Shared moderation gate: only a picture whose current resource version passed under the
+     * active content-safety policy may enter any recall scope. This mirrors the machine
+     * moderation requirement of {@code ResourceAuthorizationService.requirePicture(..,REFERENCE)}.
+     */
+    private static final String MODERATED =
+            "p.deleted_at IS NULL AND p.moderation_state='PASS'"
+            + " AND p.moderated_resource_version=p.resource_version AND p.moderation_policy_version=?";
+
+    /** Personal predicate: owned by the actor and outside every team space. */
+    static final String PERSONAL_OWNED = "p.space_id IS NULL AND p.owner_user_id=?";
+
+    /** Public predicate; moderation is already enforced by {@link #MODERATED}. */
+    static final String PUBLIC_APPROVED = "(p.visibility='PUBLIC' AND p.review_status='APPROVED')";
+
+    /**
+     * WHERE fragment of one recall scope. Team spaces and the public gallery are never mixed
+     * into the personal default: each scope selects exactly one candidate set.
+     *
+     * @param explicitIdCount number of {@code ?} placeholders for {@link CatalogScope#EXPLICIT_IDS}
+     */
+    static String scopeWhere(CatalogScope scope,int explicitIdCount){
+        return switch(scope){
+            case PERSONAL_OWNED -> MODERATED+" AND "+PERSONAL_OWNED;
+            case PERSONAL_FAVORITES -> MODERATED
+                    +" AND EXISTS(SELECT 1 FROM core.user_picture_favorite f WHERE f.picture_id=p.id AND f.user_id=?)"
+                    +" AND ("+PERSONAL_OWNED+" OR "+PUBLIC_APPROVED+")";
+            case EXPLICIT_IDS -> MODERATED+" AND p.id IN ("
+                    +String.join(",",Collections.nCopies(explicitIdCount,"?"))+")";
+        };
+    }
+
+    /** {@code scope} wins when present; {@code favoritedOnly} stays readable for older callers. */
+    static CatalogScope resolveScope(Catalog body){
+        String requested=body.scope()==null?null:body.scope().trim().toUpperCase(Locale.ROOT);
+        if(requested==null || requested.isEmpty()){
+            requested=Boolean.TRUE.equals(body.favoritedOnly())?"PERSONAL_FAVORITES":"PERSONAL_OWNED";
+        }
+        try{return CatalogScope.valueOf(requested);}
+        catch(IllegalArgumentException invalid){
+            throw new BusinessException(ErrorCode.PARAMS_ERROR,"未知的图库 scope: "+body.scope());
+        }
+    }
+
+    /** Explicit ids are validated (non-empty, bounded, positive, deduplicated) before any recall. */
+    static List<Long> explicitIds(List<Long> pictureIds){
+        ThrowUtils.throwIf(pictureIds==null || pictureIds.isEmpty() || pictureIds.size()>100,ErrorCode.PARAMS_ERROR);
+        ThrowUtils.throwIf(pictureIds.stream().anyMatch(id->id==null || id<=0),ErrorCode.PARAMS_ERROR);
+        return pictureIds.stream().distinct().toList();
+    }
     private User actor(HttpServletRequest request){
         token.assertValid(request.getHeader("X-Internal-Token"));
         String bearer=request.getHeader("Authorization");
@@ -45,19 +100,27 @@ public class InternalGalleryController {
     @PostMapping("/catalog") public BaseResponse<?> catalog(@RequestBody Catalog body,HttpServletRequest request){
         User actor=actor(request);
         ThrowUtils.throwIf(body.offset()<0 || body.limit()<1 || body.limit()>100,ErrorCode.PARAMS_ERROR);
-        String where="p.deleted_at IS NULL AND (p.owner_user_id=? OR (p.visibility='PUBLIC' AND p.review_status='APPROVED') OR EXISTS(SELECT 1 FROM core.space s WHERE s.id=p.space_id AND s.deleted_at IS NULL AND (s.owner_user_id=? OR EXISTS(SELECT 1 FROM core.space_user su WHERE su.space_id=s.id AND su.user_id=?))))";
-        var args=new ArrayList<Object>(List.of(actor.getId(),actor.getId(),actor.getId()));
+        CatalogScope scope=resolveScope(body);
+        List<Long> explicitIds=scope==CatalogScope.EXPLICIT_IDS?explicitIds(body.pictureIds()):List.of();
+        String where=scopeWhere(scope,explicitIds.size());
+        // Bind order follows the "?" order of scopeWhere: policy version, then the scope predicate.
+        var args=new ArrayList<Object>();
+        args.add(contentSafety.getPolicyVersion());
+        if(scope!=CatalogScope.EXPLICIT_IDS)args.add(actor.getId());
+        if(scope==CatalogScope.PERSONAL_FAVORITES)args.add(actor.getId());
+        if(scope==CatalogScope.EXPLICIT_IDS)args.addAll(explicitIds);
         if(body.keyword()!=null && !body.keyword().isBlank()){where+=" AND (p.name ILIKE ? OR p.introduction ILIKE ?)";args.add("%"+body.keyword()+"%");args.add("%"+body.keyword()+"%");}
         if(body.category()!=null && !body.category().isBlank()){where+=" AND p.category=?";args.add(body.category());}
         if(body.sourceType()!=null && !body.sourceType().isBlank()){where+=" AND p.source_type=?";args.add(body.sourceType().toUpperCase(Locale.ROOT));}
         if(body.tags()!=null && !body.tags().isEmpty()){where+=" AND p.tags @> ?::jsonb";args.add(cn.hutool.json.JSONUtil.toJsonStr(body.tags()));}
-        if(Boolean.TRUE.equals(body.favoritedOnly())){where+=" AND EXISTS(SELECT 1 FROM core.user_picture_favorite f WHERE f.picture_id=p.id AND f.user_id=?)";args.add(actor.getId());}
-        Long total=jdbc.queryForObject("SELECT COUNT(*) FROM core.picture p WHERE "+where,Long.class,args.toArray());
+        // Explicit ids are counted after authorization so a foreign id cannot be probed via "total".
+        Long total=scope==CatalogScope.EXPLICIT_IDS?null
+                :jdbc.queryForObject("SELECT COUNT(*) FROM core.picture p WHERE "+where,Long.class,args.toArray());
         args.add(body.limit());args.add(body.offset());
         var ids=jdbc.queryForList("SELECT p.id FROM core.picture p WHERE "+where+" ORDER BY p.updated_at DESC,p.id LIMIT ? OFFSET ?",Long.class,args.toArray());
         var records=new ArrayList<Map<String,Object>>();
-        for(Long id:ids)try{records.add(view(authorization.requirePicture(id,actor,"VIEW"),actor));}catch(BusinessException denied){if(denied.getCode()!=40400)throw denied;}
-        return ResultUtils.success(Map.of("records",records,"total",total));
+        for(Long id:ids)try{records.add(view(authorization.requirePicture(id,actor,"REFERENCE"),actor));}catch(BusinessException denied){if(denied.getCode()!=40400)throw denied;}
+        return ResultUtils.success(Map.of("records",records,"total",total==null?records.size():total));
     }
     @GetMapping("/{pictureId}/content") public void content(@PathVariable Long pictureId,HttpServletRequest request,HttpServletResponse response) throws java.io.IOException {
         User actor=actor(request);Picture picture=authorization.requirePicture(pictureId,actor,"REFERENCE");
@@ -89,6 +152,7 @@ public class InternalGalleryController {
         m.put("reviewStatus","APPROVED".equals(p.getReviewState())?1:"REJECTED".equals(p.getReviewState())?2:0);
         m.put("picHash",p.getPicHash());m.put("storageLocation",p.getStorageLocation());
         m.put("resourceVersion",String.valueOf(p.getResourceVersion()));
+        m.put("moderationState",p.getModerationState());
         var ai=jdbc.queryForList("SELECT profile_status,vector_status FROM core.picture_ai_status WHERE picture_id=? AND source_version=?",p.getId(),p.getResourceVersion());
         m.put("profileStatus",ai.isEmpty()?"NOT_ANALYZED":ai.getFirst().get("profile_status"));
         m.put("vectorStatus",ai.isEmpty()?"NOT_INDEXED":ai.getFirst().get("vector_status"));

@@ -42,10 +42,8 @@ class StageDMigrationIntegrationTest {
                     assertThat(rows.getString(2)).isEqualTo("Migration");
                     rows=statement.executeQuery("SELECT COUNT(*) FROM information_schema.columns WHERE table_schema='core' AND column_name IN ('user_password','is_delete','space_kind','legacy_review_status')");
                     rows.next();assertThat(rows.getInt(1)).isZero();
-                    rows=statement.executeQuery("SELECT COUNT(*) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='core' AND NOT t.tgisinternal AND t.tgname<>'picture_resource_version'");
-                    rows.next();assertThat(rows.getInt(1)).isZero();
-                    rows=statement.executeQuery("SELECT COUNT(*) FROM pg_trigger WHERE tgname='picture_resource_version'");
-                    rows.next();assertThat(rows.getInt(1)).isEqualTo(1);
+                    rows=statement.executeQuery("SELECT COUNT(*) FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='core' AND NOT t.tgisinternal AND t.tgname IN ('picture_resource_version','content_moderation_immutable','picture_provenance_immutable')");
+                    rows.next();assertThat(rows.getInt(1)).isEqualTo(3);
                 }
             } else {
                 assertThatThrownBy(()->flyway(url,null).migrate()).hasMessageContaining("Legacy password hashes present");

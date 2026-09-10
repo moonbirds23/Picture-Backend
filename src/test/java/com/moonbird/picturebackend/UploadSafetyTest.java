@@ -1,9 +1,11 @@
 package com.moonbird.picturebackend;
 
 import com.moonbird.picturebackend.config.CosClientConfig;
+import com.moonbird.picturebackend.config.PictureUploadProperties;
 import com.moonbird.picturebackend.exception.BusinessException;
 import com.moonbird.picturebackend.manager.CosManager;
 import com.moonbird.picturebackend.manager.upload.FilePictureUpload;
+import com.moonbird.picturebackend.manager.upload.PictureFileValidator;
 import com.moonbird.picturebackend.manager.upload.UrlPictureUpload;
 import com.moonbird.picturebackend.model.dto.file.UploadPictureResult;
 import com.qcloud.cos.COSClient;
@@ -14,6 +16,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.util.unit.DataSize;
 
 import java.io.File;
 import java.security.MessageDigest;
@@ -41,6 +44,8 @@ class UploadSafetyTest {
         ReflectionTestUtils.setField(manager, "cosClient", client);
         uploader = new FilePictureUpload();
         ReflectionTestUtils.setField(uploader, "cosManager", manager);
+        PictureUploadProperties properties = new PictureUploadProperties();
+        ReflectionTestUtils.setField(uploader, "pictureFileValidator", new PictureFileValidator(properties));
     }
 
     @Test
@@ -53,14 +58,14 @@ class UploadSafetyTest {
             temp.set(request.getFile());
             return responseFor(request.getKey(), true);
         });
-        byte[] content = {1, 2, 3};
+        byte[] content = pngBytes(1, 2, 3);
         UploadPictureResult result = uploader.uploadPicture(
                 new MockMultipartFile("file", "test.png", "image/png", content), "picture/42");
         assertThat(result.getObjectKey()).startsWith("picture/42/").endsWith(".png");
         assertThat(result.getThumbnailObjectKey()).isEqualTo(result.getObjectKey() + ".thumbnail.webp");
         assertThat(result.getPicHash()).isEqualTo(HexFormat.of().formatHex(
                 MessageDigest.getInstance("SHA-256").digest(content)));
-        assertThat(result.getPicSize()).isEqualTo(3L);
+        assertThat(result.getPicSize()).isEqualTo((long) content.length);
         assertThat(captured.get().getPicOperations().getRules()).hasSize(1);
         assertThat(captured.get().getPicOperations().getRules().getFirst().getFileId())
                 .isEqualTo("/" + result.getThumbnailObjectKey());
@@ -74,7 +79,7 @@ class UploadSafetyTest {
         doThrow(new IllegalStateException("unavailable")).doNothing()
                 .when(client).deleteObject(anyString(), anyString());
         assertThatThrownBy(() -> uploader.uploadPicture(
-                new MockMultipartFile("file", "test.png", "image/png", new byte[]{1}), "picture/42"))
+                new MockMultipartFile("file", "test.png", "image/png", pngBytes(1)), "picture/42"))
                 .isInstanceOf(BusinessException.class);
         verify(client, times(2)).deleteObject(eq("test-bucket"), startsWith("picture/42/"));
     }
@@ -84,7 +89,7 @@ class UploadSafetyTest {
         when(client.putObject(any(PutObjectRequest.class))).thenAnswer(invocation ->
                 responseFor(((PutObjectRequest) invocation.getArgument(0)).getKey(), false));
         assertThatThrownBy(() -> uploader.uploadPicture(
-                new MockMultipartFile("file", "test.png", "image/png", new byte[]{1}), "picture/42"))
+                new MockMultipartFile("file", "test.png", "image/png", pngBytes(1)), "picture/42"))
                 .isInstanceOf(BusinessException.class);
         verify(client, times(2)).deleteObject(eq("test-bucket"), startsWith("picture/42/"));
     }
@@ -120,6 +125,30 @@ class UploadSafetyTest {
         verifyNoInteractions(client);
     }
 
+    @Test
+    void rejectsSpoofedMimeAndSignatureBeforeCos() {
+        assertThatThrownBy(() -> uploader.uploadPicture(
+                new MockMultipartFile("file", "test.png", "image/jpeg", pngBytes(1)), "picture/42"))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        error -> assertThat(error.getCode()).isEqualTo(40000));
+        assertThatThrownBy(() -> uploader.uploadPicture(
+                new MockMultipartFile("file", "test.png", "image/png", new byte[]{1, 2, 3}), "picture/42"))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        error -> assertThat(error.getCode()).isEqualTo(40000));
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    void configurableTenMegabyteBoundaryIsSharedByBusinessValidator() {
+        PictureUploadProperties properties = new PictureUploadProperties();
+        properties.setMaxImageSize(DataSize.ofMegabytes(10));
+        PictureFileValidator validator = new PictureFileValidator(properties);
+        MultipartFileStub tooLarge = new MultipartFileStub(10 * 1024 * 1024L + 1);
+        assertThatThrownBy(() -> validator.validate(tooLarge))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        error -> assertThat(error.getMessage()).contains("10MB"));
+    }
+
     private PutObjectResult responseFor(String key, boolean withThumbnail) {
         PutObjectResult response = mock(PutObjectResult.class, RETURNS_DEEP_STUBS);
         when(response.getCiUploadResult().getOriginalInfo().getImageInfo().getWidth()).thenReturn(8);
@@ -130,5 +159,27 @@ class UploadSafetyTest {
         when(response.getCiUploadResult().getProcessResults().getObjectList())
                 .thenReturn(withThumbnail ? List.of(thumbnail) : List.of());
         return response;
+    }
+
+    private static byte[] pngBytes(int... tail) {
+        byte[] bytes = new byte[8 + tail.length];
+        byte[] signature = {(byte) 0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
+        System.arraycopy(signature, 0, bytes, 0, signature.length);
+        for (int i = 0; i < tail.length; i++) bytes[8 + i] = (byte) tail[i];
+        return bytes;
+    }
+
+    private static final class MultipartFileStub extends MockMultipartFile {
+        private final long declaredSize;
+
+        private MultipartFileStub(long declaredSize) {
+            super("file", "large.png", "image/png", pngBytes());
+            this.declaredSize = declaredSize;
+        }
+
+        @Override
+        public long getSize() {
+            return declaredSize;
+        }
     }
 }

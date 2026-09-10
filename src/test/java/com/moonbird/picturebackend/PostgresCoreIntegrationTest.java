@@ -483,6 +483,200 @@ class PostgresCoreIntegrationTest {
         assertThat(persisted.getSourceType()).isEqualTo("UPLOAD");
     }
 
+    @Test
+    void internalExternalImportRequiresTrustedIdentityAndPersistsOnlyValidatedBytes() throws Exception {
+        User actor = register("external-import-owner");
+        User other = register("external-import-other");
+        byte[] content = new byte[]{21, 22, 23, 24};
+        MockMultipartFile file = new MockMultipartFile("file", "pexels.jpg", "image/jpeg", content);
+
+        UploadPictureResult upload = new UploadPictureResult();
+        upload.setUrl("https://cos.invalid/picture/pexels.jpg");
+        upload.setThumbnailUrl("https://cos.invalid/picture/pexels-thumb.webp");
+        upload.setObjectKey("picture/pexels.jpg");
+        upload.setThumbnailObjectKey("picture/pexels-thumb.webp");
+        upload.setPicHash("c".repeat(64));
+        upload.setPicName("pexels");
+        upload.setPicSize((long) content.length);
+        upload.setPicWidth(16);
+        upload.setPicHeight(9);
+        upload.setPicScale(1.78D);
+        upload.setPicFormat("jpeg");
+        when(filePictureUpload.uploadPicture(any(), anyString())).thenReturn(upload);
+
+        String actorToken = token(actor);
+        mockMvc.perform(multipart("/internal/v1/pictures/imported").file(file)
+                        .param("provider", "PEXELS").param("assetId", "3099154")
+                        .header("Authorization", "Bearer " + actorToken)
+                        .header("X-Actor-User-Id", actor.getId())
+                        .header("X-Idempotency-Key", "pexels-no-internal"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(ErrorCode.FORBIDDEN_ERROR.getCode()));
+
+        mockMvc.perform(multipart("/internal/v1/pictures/imported").file(file)
+                        .param("provider", "PEXELS").param("assetId", "3099154")
+                        .header("Authorization", "Bearer " + actorToken)
+                        .header("X-Internal-Token", "test-internal-token")
+                        .header("X-Actor-User-Id", other.getId())
+                        .header("X-Idempotency-Key", "pexels-wrong-actor"))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value(ErrorCode.FORBIDDEN_ERROR.getCode()));
+
+        mockMvc.perform(multipart("/internal/v1/pictures/imported").file(file)
+                        .param("provider", "https://attacker.invalid/image.jpg")
+                        .param("assetId", "3099154")
+                        .header("Authorization", "Bearer " + actorToken)
+                        .header("X-Internal-Token", "test-internal-token")
+                        .header("X-Actor-User-Id", actor.getId())
+                        .header("X-Idempotency-Key", "pexels-invalid-provider"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.PARAMS_ERROR.getCode()));
+
+        Picture imported = pictureLifecycleService.createImported(
+                file, "pexels", "3099154", "Pexels asset", null, actor, "pexels-import-key");
+        Picture persisted = pictureMapper.selectById(imported.getId());
+        assertThat(persisted.getOwnerUserId()).isEqualTo(actor.getId());
+        assertThat(persisted.getSourceType()).isEqualTo("URL_IMPORT");
+        assertThat(persisted.getVisibility()).isEqualTo("PRIVATE");
+        assertThat(persisted.getReviewState()).isEqualTo("NOT_SUBMITTED");
+
+        Picture replay = pictureLifecycleService.createImported(
+                file, "PEXELS", "3099154", "Pexels asset", null, actor, "pexels-import-key");
+        assertThat(replay.getId()).isEqualTo(imported.getId());
+        assertThatThrownBy(() -> pictureLifecycleService.createImported(
+                file, "PEXELS", "999", "Pexels asset", null, actor, "pexels-import-key"))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        error -> assertThat(error.getCode()).isEqualTo(ErrorCode.CONFLICT_ERROR.getCode()));
+        assertThatThrownBy(() -> pictureLifecycleService.createImported(
+                file, "PEXELS", "3099154", "Pexels asset", null, other, "pexels-import-key"))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        error -> assertThat(error.getCode()).isEqualTo(ErrorCode.CONFLICT_ERROR.getCode()));
+    }
+
+    // ------------------------------------------------------------------
+    // Stage D stage-two contract: thumbnail endpoint, per-actor favorite
+    // state and owner/admin-only review message on the resource VO.
+    // ------------------------------------------------------------------
+
+    // NOTE on auth headers: the external endpoints resolve the actor through
+    // StpUtil.getTokenValue(). SharedLoginConfig (Authorization/Bearer) is
+    // @Profile("!test"), so under the "test" profile Sa-Token falls back to its
+    // default token-name "satoken"; authenticated requests therefore present the
+    // raw token in a "satoken" header here.
+
+    @Test
+    void thumbnailEndpointStreamsThumbnailWhenAuthorizedAndIsNonEnumerating() throws Exception {
+        User owner = register("th-owner");
+        User other = register("th-other");
+        Picture own = insertPicture(owner.getId(), "PRIVATE", "NOT_SUBMITTED", "thumb-own");
+        own.setThumbnailObjectKey(cosManager.thumbnailKey(own.getObjectKey()));
+        pictureMapper.updateById(own);
+        Picture approved = insertPicture(owner.getId(), "PUBLIC", "APPROVED", "thumb-ok");
+        approved.setThumbnailObjectKey(cosManager.thumbnailKey(approved.getObjectKey()));
+        pictureMapper.updateById(approved);
+
+        var object = new com.qcloud.cos.model.COSObject();
+        var metadata = new com.qcloud.cos.model.ObjectMetadata();
+        metadata.setContentType("image/webp");
+        object.setObjectMetadata(metadata);
+        object.setObjectContent(new com.qcloud.cos.model.COSObjectInputStream(
+                new java.io.ByteArrayInputStream(new byte[]{1, 2, 3}),
+                org.mockito.Mockito.mock(org.apache.http.client.methods.HttpRequestBase.class)));
+        when(cosClient.getObject(org.mockito.ArgumentMatchers.any(com.qcloud.cos.model.GetObjectRequest.class)))
+                .thenReturn(object);
+
+        // Authorized owner can fetch a PRIVATE picture thumbnail: correct content type and bytes.
+        mockMvc.perform(get("/api/v1/pictures/" + own.getId() + "/thumbnail")
+                        .header("satoken", token(owner)))
+                .andExpect(status().isOk())
+                .andExpect(result -> assertThat(result.getResponse().getContentType()).startsWith("image/webp"))
+                .andExpect(result -> assertThat(result.getResponse().getContentAsByteArray()).containsExactly(1, 2, 3));
+
+        // Anonymous access to an APPROVED PUBLIC thumbnail is also served.
+        mockMvc.perform(get("/api/v1/pictures/" + approved.getId() + "/thumbnail"))
+                .andExpect(status().isOk())
+                .andExpect(result -> assertThat(result.getResponse().getContentType()).startsWith("image/webp"));
+
+        // Unauthorized actor cannot distinguish a hidden picture from a missing one (40400).
+        mockMvc.perform(get("/api/v1/pictures/" + own.getId() + "/thumbnail")
+                        .header("satoken", token(other)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.NOT_FOUND_ERROR.getCode()));
+
+        // Nonexistent picture is equally non-enumerable.
+        mockMvc.perform(get("/api/v1/pictures/999999999/thumbnail")
+                        .header("satoken", token(owner)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(ErrorCode.NOT_FOUND_ERROR.getCode()));
+    }
+
+    @Test
+    void resourceVoFavoritedReflectsCurrentActorAndAnonymousIsAlwaysFalse() throws Exception {
+        User owner = register("fav-owner");
+        User user = register("fav-user");
+        Picture pub = insertPicture(owner.getId(), "PUBLIC", "APPROVED", "fav-pub");
+
+        // Single-picture favorite probe after favorite/unfavorite.
+        pictureLifecycleService.favorite(pub.getId(), user);
+        String userToken = token(user);
+        mockMvc.perform(get("/api/v1/pictures/" + pub.getId())
+                        .header("satoken", userToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.favorited").value(true));
+        pictureLifecycleService.unfavorite(pub.getId(), user);
+        mockMvc.perform(get("/api/v1/pictures/" + pub.getId())
+                        .header("satoken", userToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.favorited").value(false));
+
+        // Anonymous access to an APPROVED PUBLIC picture reports favorited=false.
+        mockMvc.perform(get("/api/v1/pictures/" + pub.getId()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.favorited").value(false));
+
+        // The list batches the favorite lookup: a favorited owned picture is reported true.
+        User listOwner = register("favlist-owner");
+        Picture own = insertPicture(listOwner.getId(), "PRIVATE", "NOT_SUBMITTED", "favlist");
+        pictureLifecycleService.favorite(own.getId(), listOwner);
+        String listOwnerToken = token(listOwner);
+        mockMvc.perform(get("/api/v1/pictures")
+                        .header("satoken", listOwnerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.records.length()").value(1))
+                .andExpect(jsonPath("$.data.records[0].id").value(own.getId()))
+                .andExpect(jsonPath("$.data.records[0].favorited").value(true));
+        pictureLifecycleService.unfavorite(own.getId(), listOwner);
+        mockMvc.perform(get("/api/v1/pictures")
+                        .header("satoken", listOwnerToken))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.records[0].favorited").value(false));
+    }
+
+    @Test
+    void resourceVoReviewMessageVisibleOnlyToOwnerOrAdmin() throws Exception {
+        User admin = register("rm-admin");
+        promoteAdmin(admin);
+        User owner = register("rm-owner");
+        User other = register("rm-other");
+        Picture p = insertPicture(owner.getId(), "PUBLIC", "PENDING", "rm-picture");
+        pictureLifecycleService.review(p.getId(), "REJECTED", "blurry", admin, "rm-reject-key");
+        pictureLifecycleService.publish(p.getId(), owner);
+        pictureLifecycleService.review(p.getId(), "APPROVED", "looks good now", admin, "rm-approve-key");
+
+        // Owner sees the latest review message.
+        mockMvc.perform(get("/api/v1/pictures/" + p.getId())
+                        .header("satoken", token(owner)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.reviewMessage").value("looks good now"));
+
+        // A non-owner who may view the APPROVED PUBLIC picture still sees null reviewMessage.
+        mockMvc.perform(get("/api/v1/pictures/" + p.getId())
+                        .header("satoken", token(other)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.favorited").value(false))
+                .andExpect(jsonPath("$.data.reviewMessage").value(org.hamcrest.Matchers.nullValue()));
+    }
+
     // ------------------------------------------------------------------
     // helpers
     // ------------------------------------------------------------------
@@ -648,6 +842,198 @@ class PostgresCoreIntegrationTest {
     }
 
     @Resource private com.moonbird.picturebackend.service.ResourceAuthorizationService authorization;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    private com.moonbird.picturebackend.config.ContentSafetyProperties contentSafety;
+
+    // ------------------------------------------------------------------
+    // G3.1: personal / favorites / explicit recall scopes (launch-plan §5.2)
+    // ------------------------------------------------------------------
+
+    @Test
+    void personalListScopeExcludesSpaceAndPublicPictures() throws Exception {
+        User owner = register("g31-list-owner");
+        User other = register("g31-list-other");
+        Picture personal = insertPicture(owner.getId(), "PRIVATE", "NOT_SUBMITTED", "g31-personal");
+        Long spaceId = createSpace("g31-space", owner);
+        Picture inSpace = insertSpacePicture(owner.getId(), spaceId, "g31-in-space");
+        Picture foreignPublic = insertPicture(other.getId(), "PUBLIC", "APPROVED", "g31-foreign-public");
+        Picture deleted = insertPicture(owner.getId(), "PRIVATE", "NOT_SUBMITTED", "g31-deleted");
+        pictureService.removeById(deleted.getId());
+
+        // Default list = personal scope only: own, non-space, non-deleted.
+        mockMvc.perform(get("/api/v1/pictures").header("satoken", token(owner)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.records[0].id").value(personal.getId()));
+
+        // The team-space picture never enters the space owner's personal list either.
+        assertThat(jdbcTemplate.queryForObject("SELECT space_id FROM core.picture WHERE id=?", Long.class, inSpace.getId()))
+                .isEqualTo(spaceId);
+
+        // Cross-user反例: another user's list never exposes the personal picture, and the public
+        // picture only appears in its own owner's personal scope.
+        mockMvc.perform(get("/api/v1/pictures").header("satoken", token(other)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.records[0].id").value(foreignPublic.getId()));
+
+        // Keyword filters compose with the personal scope and still cannot pull in space rows.
+        mockMvc.perform(get("/api/v1/pictures").param("keyword", "g31-in-space").header("satoken", token(owner)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(0));
+    }
+
+    @Test
+    void favoritesViewReturnsOwnPersonalAndForeignApprovedPublicFavorites() throws Exception {
+        User owner = register("g31-fav-owner");
+        User user = register("g31-fav-user");
+        Picture ownPersonal = insertPicture(user.getId(), "PRIVATE", "NOT_SUBMITTED", "g31-fav-own");
+        Picture foreignPublic = insertPicture(owner.getId(), "PUBLIC", "APPROVED", "g31-fav-public");
+        Picture foreignPending = insertPicture(owner.getId(), "PUBLIC", "PENDING", "g31-fav-pending");
+        Picture foreignPrivate = insertPicture(owner.getId(), "PRIVATE", "NOT_SUBMITTED", "g31-fav-private");
+        Picture notFavorited = insertPicture(owner.getId(), "PUBLIC", "APPROVED", "g31-fav-nofav");
+        moderate(foreignPublic.getId());
+
+        pictureLifecycleService.favorite(ownPersonal.getId(), user);
+        pictureLifecycleService.favorite(foreignPublic.getId(), user);
+        // A non-owner cannot favorite a private or unreviewed picture at all: non-enumerable.
+        assertThatThrownBy(() -> pictureLifecycleService.favorite(foreignPrivate.getId(), user))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getCode()).isEqualTo(ErrorCode.NOT_FOUND_ERROR.getCode()));
+        assertThatThrownBy(() -> pictureLifecycleService.favorite(foreignPending.getId(), user))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        e -> assertThat(e.getCode()).isEqualTo(ErrorCode.NOT_FOUND_ERROR.getCode()));
+
+        // The favorites view returns exactly the actor's own personal favorite plus the foreign
+        // public approved favorite; neither the unmoderated public picture nor a foreign private
+        // picture leaks through the moderation gate.
+        mockMvc.perform(get("/api/v1/pictures").param("favoritedOnly", "true").header("satoken", token(user)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.total").value(2))
+                .andExpect(jsonPath("$.data.records[*].id").value(org.hamcrest.Matchers.containsInAnyOrder(
+                        String.valueOf(ownPersonal.getId()), String.valueOf(foreignPublic.getId()))))
+                .andExpect(jsonPath("$.data.records[*].id").value(org.hamcrest.Matchers.not(
+                        org.hamcrest.Matchers.hasItem(String.valueOf(foreignPrivate.getId())))))
+                .andExpect(jsonPath("$.data.records[*].id").value(org.hamcrest.Matchers.not(
+                        org.hamcrest.Matchers.hasItem(String.valueOf(notFavorited.getId())))));
+
+        // The default scope stays unchanged: favoriting does not widen the personal list.
+        mockMvc.perform(get("/api/v1/pictures").header("satoken", token(user)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.total").value(1))
+                .andExpect(jsonPath("$.data.records[0].id").value(ownPersonal.getId()));
+    }
+
+    @Test
+    void internalCatalogRecallScopesStaySeparated() throws Exception {
+        User actor = register("g31-cat-actor");
+        User other = register("g31-cat-other");
+        Picture own = insertPicture(actor.getId(), "PRIVATE", "NOT_SUBMITTED", "g31-cat-own");
+        Picture ownFavorite = insertPicture(actor.getId(), "PRIVATE", "NOT_SUBMITTED", "g31-cat-own-fav");
+        Long spaceId = createSpace("g31-cat-space", actor);
+        Picture inSpace = insertSpacePicture(actor.getId(), spaceId, "g31-cat-space");
+        Picture unmoderated = insertPicture(actor.getId(), "PRIVATE", "NOT_SUBMITTED", "g31-cat-unmoderated");
+        Picture foreignPublic = insertPicture(other.getId(), "PUBLIC", "APPROVED", "g31-cat-public");
+        Picture foreignPrivate = insertPicture(other.getId(), "PRIVATE", "NOT_SUBMITTED", "g31-cat-private");
+        // Only moderated pictures may enter any catalog scope, mirroring requirePicture(REFERENCE).
+        for (Picture picture : List.of(own, ownFavorite, inSpace, foreignPublic, foreignPrivate)) moderate(picture.getId());
+        pictureLifecycleService.favorite(ownFavorite.getId(), actor);
+        pictureLifecycleService.favorite(foreignPublic.getId(), actor);
+        pictureLifecycleService.favorite(inSpace.getId(), actor);
+
+        String bearer = token(actor);
+
+        // PERSONAL_OWNED: own, moderated personal pictures only. No space row, no foreign row and
+        // no unmoderated row (the shared moderation gate still applies to owner-owned pictures).
+        assertThat(catalogIds(bearer, actor, "{\"offset\":0,\"limit\":50,\"scope\":\"PERSONAL_OWNED\"}"))
+                .containsExactlyInAnyOrder(own.getId(), ownFavorite.getId())
+                .doesNotContain(unmoderated.getId(), inSpace.getId(), foreignPublic.getId());
+
+        // PERSONAL_FAVORITES: the actor's favorites over own personal + public approved pictures.
+        // The favorited space picture and the foreign private picture stay out of this view.
+        assertThat(catalogIds(bearer, actor, "{\"offset\":0,\"limit\":50,\"scope\":\"PERSONAL_FAVORITES\"}"))
+                .containsExactlyInAnyOrder(ownFavorite.getId(), foreignPublic.getId());
+        // The legacy favoritedOnly flag maps onto the same view.
+        assertThat(catalogIds(bearer, actor, "{\"offset\":0,\"limit\":50,\"favoritedOnly\":true}"))
+                .containsExactlyInAnyOrder(ownFavorite.getId(), foreignPublic.getId());
+
+        // EXPLICIT_IDS: only the explicitly requested ids the actor is still authorized to
+        // reference. The foreign private id is dropped and is not enumerable through the total
+        // either, because that scope counts authorized rows instead of raw SQL matches.
+        String explicit = "{\"offset\":0,\"limit\":50,\"scope\":\"EXPLICIT_IDS\",\"pictureIds\":["
+                + own.getId() + "," + ownFavorite.getId() + "," + inSpace.getId() + "," + foreignPrivate.getId() + "]}";
+        catalog(bearer, actor, explicit)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andExpect(jsonPath("$.data.total").value(3))
+                .andExpect(jsonPath("$.data.records[*].id").value(org.hamcrest.Matchers.containsInAnyOrder(
+                        String.valueOf(own.getId()), String.valueOf(ownFavorite.getId()), String.valueOf(inSpace.getId()))));
+        assertThat(catalogIds(bearer, actor, explicit)).doesNotContain(foreignPrivate.getId());
+
+        // Cross-user反例: another actor's explicit request for the same id gets nothing.
+        assertThat(catalogIds(token(other), other,
+                "{\"offset\":0,\"limit\":50,\"scope\":\"EXPLICIT_IDS\",\"pictureIds\":[" + own.getId() + "]}"))
+                .isEmpty();
+
+        // Invalid or missing scope input is rejected instead of silently widening the recall.
+        catalog(bearer, actor, "{\"offset\":0,\"limit\":50,\"scope\":\"PUBLIC_MIX\"}").andExpect(jsonPath("$.code").value(ErrorCode.PARAMS_ERROR.getCode()));
+        catalog(bearer, actor, "{\"offset\":0,\"limit\":50,\"scope\":\"EXPLICIT_IDS\"}").andExpect(jsonPath("$.code").value(ErrorCode.PARAMS_ERROR.getCode()));
+        catalog(bearer, actor, "{\"offset\":0,\"limit\":50,\"scope\":\"EXPLICIT_IDS\",\"pictureIds\":[0]}").andExpect(jsonPath("$.code").value(ErrorCode.PARAMS_ERROR.getCode()));
+    }
+
+    private Long createSpace(String name, User owner) {
+        var input = new SpaceAddRequest();
+        input.setSpaceName(name);
+        input.setSpaceType(1);
+        return spaceService.addSpace(input, owner);
+    }
+
+    private Picture insertSpacePicture(Long ownerId, Long spaceId, String name) {
+        Picture picture = new Picture();
+        picture.setUrl("https://example.invalid/" + name + ".png");
+        picture.setName("p-" + name);
+        picture.setUserId(ownerId);
+        picture.setOwnerUserId(ownerId);
+        picture.setSpaceId(spaceId);
+        picture.setObjectKey("picture/" + name + ".png");
+        picture.setPicHash(sha256(name.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        picture.setSourceType("UPLOAD");
+        picture.setStorageLocation("MAIN");
+        picture.setVisibility("PRIVATE");
+        picture.setReviewState("NOT_SUBMITTED");
+        pictureMapper.insert(picture);
+        return pictureMapper.selectById(picture.getId());
+    }
+
+    /** Marks the current resource version as passed under the policy the controllers read. */
+    private void moderate(Long pictureId) {
+        jdbcTemplate.update("UPDATE core.picture SET moderation_state='PASS',"
+                        + " moderated_resource_version=resource_version, moderation_policy_version=?, moderated_at=now()"
+                        + " WHERE id=?", contentSafety.getPolicyVersion(), pictureId);
+    }
+
+    private org.springframework.test.web.servlet.ResultActions catalog(String bearer, User actor, String body) throws Exception {
+        return mockMvc.perform(post("/internal/v1/pictures/catalog")
+                .contentType(MediaType.APPLICATION_JSON)
+                .header("Authorization", "Bearer " + bearer)
+                .header("X-Internal-Token", "test-internal-token")
+                .header("X-Actor-User-Id", actor.getId())
+                .content(body));
+    }
+
+    private java.util.Set<Long> catalogIds(String bearer, User actor, String body) throws Exception {
+        String json = catalog(bearer, actor, body)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andReturn().getResponse().getContentAsString();
+        var ids = new java.util.TreeSet<Long>();
+        new com.fasterxml.jackson.databind.ObjectMapper().readTree(json)
+                .path("data").path("records").forEach(record -> ids.add(record.path("id").asLong()));
+        return ids;
+    }
 
     @Test
     void disabledAndSoftDeletedMembersCanBeRemovedButOwnerCannot() {

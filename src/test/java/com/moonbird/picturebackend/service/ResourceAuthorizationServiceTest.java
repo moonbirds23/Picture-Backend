@@ -16,7 +16,8 @@ import static org.mockito.Mockito.when;
 class ResourceAuthorizationServiceTest {
     private final PictureMapper pictures = mock(PictureMapper.class);
     private final ResourceAuthorizationService authorization = new ResourceAuthorizationService(
-            pictures, mock(SpaceMapper.class), mock(JdbcTemplate.class));
+            pictures, mock(SpaceMapper.class), mock(JdbcTemplate.class),
+            new com.moonbird.picturebackend.config.ContentSafetyProperties());
 
     @Test
     void platformAdminCanPreviewPendingPictureForModeration() {
@@ -27,6 +28,19 @@ class ResourceAuthorizationServiceTest {
         admin.setRole("ADMIN");
 
         assertThat(authorization.requirePicture(10L, admin, "VIEW")).isSameAs(picture);
+    }
+
+    @Test
+    void platformAdminCanEditPictureTheyDoNotOwn() {
+        Picture picture = pendingPicture();
+        picture.setVisibility("PRIVATE");
+        picture.setReviewState("NOT_SUBMITTED");
+        when(pictures.selectById(10L)).thenReturn(picture);
+        User admin = new User();
+        admin.setId(99L);
+        admin.setRole("ADMIN");
+
+        assertThat(authorization.requirePicture(10L, admin, "EDIT")).isSameAs(picture);
     }
 
     @Test
@@ -52,6 +66,44 @@ class ResourceAuthorizationServiceTest {
         admin.setRole("ADMIN");
 
         assertThatThrownBy(() -> authorization.requirePicture(10L, admin, "VIEW"))
+                .isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void ownerCanSeeReviewStatusButCannotReadOrReferenceQuarantinedBytes() {
+        Picture picture = pendingPicture();
+        picture.setVisibility("PRIVATE");
+        picture.setReviewState("NOT_SUBMITTED");
+        picture.setModerationState("REVIEW");
+        picture.setResourceVersion(3L);
+        picture.setModeratedResourceVersion(3L);
+        picture.setModerationPolicyVersion("g1-v1");
+        when(pictures.selectById(10L)).thenReturn(picture);
+        User owner = new User(); owner.setId(1L); owner.setRole("USER");
+
+        assertThat(authorization.requirePicture(10L, owner, "VIEW")).isSameAs(picture);
+        assertThatThrownBy(() -> authorization.requirePicture(10L, owner, "CONTENT"))
+                .isInstanceOf(BusinessException.class);
+        assertThatThrownBy(() -> authorization.requirePicture(10L, owner, "REFERENCE"))
+                .isInstanceOf(BusinessException.class);
+    }
+
+    @Test
+    void publicReadRequiresPassAtCurrentResourceAndPolicyVersion() {
+        Picture picture = pendingPicture();
+        picture.setReviewState("APPROVED");
+        picture.setModerationState("PASS");
+        picture.setResourceVersion(4L);
+        picture.setModeratedResourceVersion(3L);
+        picture.setModerationPolicyVersion("g1-v1");
+        when(pictures.selectById(10L)).thenReturn(picture);
+
+        assertThatThrownBy(() -> authorization.requirePicture(10L, null, "VIEW"))
+                .isInstanceOf(BusinessException.class);
+        picture.setModeratedResourceVersion(4L);
+        assertThat(authorization.requirePicture(10L, null, "VIEW")).isSameAs(picture);
+        picture.setModerationPolicyVersion("old-policy");
+        assertThatThrownBy(() -> authorization.requirePicture(10L, null, "VIEW"))
                 .isInstanceOf(BusinessException.class);
     }
 

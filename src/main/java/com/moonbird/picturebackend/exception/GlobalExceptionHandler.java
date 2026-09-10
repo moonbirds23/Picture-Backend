@@ -5,8 +5,10 @@ import cn.dev33.satoken.exception.NotPermissionException;
 import com.moonbird.picturebackend.common.BaseResponse;
 import com.moonbird.picturebackend.common.ResultUtils;
 import lombok.extern.slf4j.Slf4j;
+import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 
 /**
  * 防止意料之外的异常，利用AOP切面对全局业务异常和RuntimeException异常进行捕获
@@ -15,7 +17,19 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 //写一些切点
 @RestControllerAdvice
 @Slf4j
+@RequiredArgsConstructor
 public class GlobalExceptionHandler {
+
+    private final com.moonbird.picturebackend.config.PictureUploadProperties uploadProperties;
+
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public BaseResponse<?> maxUploadSizeExceededException(
+            MaxUploadSizeExceededException e, jakarta.servlet.http.HttpServletResponse response) {
+        response.setStatus(413);
+        log.warn("Upload rejected by multipart limit");
+        return ResultUtils.error(ErrorCode.PARAMS_ERROR,
+                "图片大小不能超过 " + uploadProperties.getMaxImageSize().toMegabytes() + "MB");
+    }
 
     @ExceptionHandler(BusinessException.class)
     public BaseResponse<?> businessExceptionHandler(BusinessException e, jakarta.servlet.http.HttpServletResponse response) {
