@@ -6,6 +6,7 @@ import com.moonbird.picturebackend.exception.*;
 import com.moonbird.picturebackend.manager.CosManager;
 import com.moonbird.picturebackend.model.entity.*;
 import com.moonbird.picturebackend.model.dto.picture.PictureUploadRequest;
+import com.moonbird.picturebackend.model.dto.picture.PictureUploadResult;
 import com.moonbird.picturebackend.model.vo.PictureResourceVO;
 import com.moonbird.picturebackend.service.*;
 import jakarta.servlet.http.HttpServletResponse;
@@ -102,8 +103,16 @@ public class PictureResourceController {
                 ? null : rows.getFirst().get("message").toString();
     }
 
+    /**
+     * Single-file upload. The response body is {@code {picture, disposition}} so the client can tell
+     * a new record apart from a same-owner hash dedupe hit (invite-alpha plan §3.1).
+     *
+     * <p>The dedupe verdict is read straight off {@code UploadOutcome.created()}; it is never
+     * re-derived by querying for duplicates again. {@code view()} below only projects the shared
+     * resource VO (actor-dependent favorite/review fields) and does not take part in that decision.</p>
+     */
     @PostMapping(consumes="multipart/form-data")
-    public BaseResponse<?> upload(@RequestPart("file") MultipartFile file,
+    public BaseResponse<PictureUploadResult> upload(@RequestPart("file") MultipartFile file,
             @RequestParam(required=false) String name, @RequestParam(required=false) Long spaceId,
             @RequestParam(required=false) String introduction, @RequestParam(required=false) String category,
             @RequestParam(required=false) List<String> tags) {
@@ -115,8 +124,9 @@ public class PictureResourceController {
         input.setIntroduction(introduction);
         input.setCategory(category);
         input.setTags(tags);
-        Long id=pictures.uploadPicture(file,input,actor).getId();
-        return ResultUtils.success(view(id, actor));
+        PictureService.UploadOutcome outcome = pictures.uploadPictureOutcome(file, input, actor);
+        Long id = outcome.picture().getId();
+        return ResultUtils.success(PictureUploadResult.of(view(id, actor), outcome.created()));
     }
 
     @GetMapping("/{pictureId}")
