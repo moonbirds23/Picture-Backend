@@ -18,6 +18,7 @@ public enum ErrorCode {
     NOT_FOUND_ERROR(40400, "请求数据不存在"),
     CONFLICT_ERROR(40900, "请求状态冲突"),
     FORBIDDEN_ERROR(40300, "禁止访问"),
+    REGISTRATION_DISABLED(40301, "当前为邀请制，暂不开放注册"),
     INTERNAL_SERVICE_ERROR(50200, "内部服务调用失败"),
     SAFETY_SERVICE_UNAVAILABLE(50210, "内容安全服务暂不可用"),
     SYSTEM_ERROR(59999, "系统内部异常"),

@@ -14,12 +14,15 @@ import org.springframework.web.bind.annotation.*;
 public class AuthController {
     private final UserService users;
     private final IdentityService identity;
+    @org.springframework.beans.factory.annotation.Value("${PUBLIC_REGISTRATION_ENABLED:true}")
+    private boolean publicRegistrationEnabled = true;
     public record Register(String account, String password, String confirmPassword, String displayName) {}
     public record Login(String account, String password) {}
     public record LoginResult(String token, IdentityService.Summary user) {}
 
     @PostMapping("/register")
     public BaseResponse<Long> register(@RequestBody Register input) {
+        ThrowUtils.throwIf(!publicRegistrationEnabled, ErrorCode.REGISTRATION_DISABLED);
         ThrowUtils.throwIf(input == null, ErrorCode.PARAMS_ERROR);
         ThrowUtils.throwIf(input.displayName() != null && input.displayName().length() > 128, ErrorCode.PARAMS_ERROR);
         Long id = users.userRegister(input.account(), input.password(), input.confirmPassword());
