@@ -6,11 +6,13 @@ import com.moonbird.picturebackend.exception.ErrorCode;
 import com.moonbird.picturebackend.exception.ThrowUtils;
 import com.moonbird.picturebackend.manager.CosManager;
 import com.moonbird.picturebackend.model.dto.file.UploadPictureResult;
+import com.moonbird.picturebackend.service.ObjectCleanupService;
 import com.qcloud.cos.model.PutObjectResult;
 import com.qcloud.cos.model.ciModel.persistence.CIObject;
 import com.qcloud.cos.model.ciModel.persistence.ImageInfo;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 
 import java.io.File;
 import java.io.FileInputStream;
@@ -23,6 +25,9 @@ import java.util.UUID;
 public abstract class PictureUploadTemplate {
     @Resource
     private CosManager cosManager;
+
+    @Autowired(required = false)
+    private ObjectCleanupService objectCleanupService;
 
     public final UploadPictureResult uploadPicture(Object inputSource, String uploadPathPrefix) {
         validPicture(inputSource);
@@ -66,9 +71,13 @@ public abstract class PictureUploadTemplate {
             result.setPicColor(info.getAve());
             return result;
         } catch (Exception exception) {
-            // A timed-out PUT may have succeeded remotely: compensate all known keys.
+            // A timed-out PUT may have succeeded remotely: compensate all known keys,
+            // persisting any failed deletes to the durable cleanup queue.
             if (uploadAttempted) {
-                cosManager.cleanupObjects(uploadPath, thumbnailKey);
+                List<String> failed = cosManager.cleanupObjects(uploadPath, thumbnailKey);
+                if (objectCleanupService != null && !failed.isEmpty()) {
+                    objectCleanupService.enqueueRequiresNew("UPLOAD_ABORT", failed);
+                }
             }
             if (exception instanceof BusinessException businessException) {
                 throw businessException;

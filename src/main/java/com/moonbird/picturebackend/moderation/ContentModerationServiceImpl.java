@@ -4,9 +4,11 @@ import com.moonbird.picturebackend.config.ContentSafetyProperties;
 import com.moonbird.picturebackend.exception.BusinessException;
 import com.moonbird.picturebackend.exception.ErrorCode;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.sql.Timestamp;
 import java.time.Instant;
@@ -17,11 +19,28 @@ import java.util.HexFormat;
 import java.util.Map;
 
 @Service
-@RequiredArgsConstructor
 public class ContentModerationServiceImpl implements ContentModerationService {
     private final List<ModerationProvider> providers;
     private final ContentSafetyProperties properties;
     private final JdbcTemplate jdbcTemplate;
+    private final TransactionTemplate transactionTemplate;
+
+    public ContentModerationServiceImpl(List<ModerationProvider> providers,
+                                        ContentSafetyProperties properties,
+                                        JdbcTemplate jdbcTemplate) {
+        this(providers, properties, jdbcTemplate, null);
+    }
+
+    @Autowired
+    public ContentModerationServiceImpl(List<ModerationProvider> providers,
+                                        ContentSafetyProperties properties,
+                                        JdbcTemplate jdbcTemplate,
+                                        TransactionTemplate transactionTemplate) {
+        this.providers = providers;
+        this.properties = properties;
+        this.jdbcTemplate = jdbcTemplate;
+        this.transactionTemplate = transactionTemplate;
+    }
 
     @Override
     public ModerationAssessment assess(ModerationRequest request) {
@@ -42,55 +61,85 @@ public class ContentModerationServiceImpl implements ContentModerationService {
     }
 
     @Override
-    @Transactional
     public ModerationAssessment assessAndRecord(ModerationRequest request) {
+        // Execute remote TMS/IMS HTTP call OUTSIDE any DB transaction so HikariCP connections
+        // are never pinned during slow external provider requests.
         ModerationAssessment assessment = assess(request);
-        appendFact(request, assessment);
-        if (request.pictureId() != null) {
-            updateSnapshot(request.pictureId(), request.resourceVersion(), assessment);
-        }
+        inShortTransaction(() -> {
+            appendFact(request, assessment);
+            if (request.pictureId() != null) {
+                updateSnapshot(request.pictureId(), request.resourceVersion(), assessment);
+            }
+            return null;
+        });
         return assessment;
     }
 
     @Override
-
-    @Transactional
     public ModerationAssessment assessTextIdempotent(ModerationRequest request, String idempotencyKey) {
         if (request.scene() != ModerationScene.AI_PROMPT || idempotencyKey == null
                 || idempotencyKey.isBlank() || idempotencyKey.length() > 128) {
             throw new IllegalArgumentException("A valid text moderation idempotency key is required");
         }
         String requestHash = sha256(request.scene() + ":" + request.subjectRef() + ":" + request.contentSha256());
-        jdbcTemplate.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?,0))",
-                "moderation:" + request.actorUserId() + ":" + idempotencyKey);
-        List<Map<String, Object>> existing = jdbcTemplate.queryForList("""
-                SELECT operation, actor_user_id, request_hash, resource_id, status
-                  FROM core.internal_idempotency WHERE idempotency_key=?
-                """, idempotencyKey);
-        if (!existing.isEmpty()) {
-            Map<String, Object> row = existing.getFirst();
-            boolean same = "MODERATE_TEXT".equals(row.get("operation"))
-                    && requestHash.equals(row.get("request_hash"))
-                    && Long.toString(request.actorUserId()).equals(String.valueOf(row.get("actor_user_id")));
-            if (!same) throw new BusinessException(ErrorCode.CONFLICT_ERROR,
-                    "同一幂等键不能用于不同内容审核请求");
-            if (!"SUCCEEDED".equals(row.get("status")) || row.get("resource_id") == null) {
-                throw new BusinessException(ErrorCode.CONFLICT_ERROR, "内容审核请求正在处理中");
+        ModerationAssessment replayed = inShortTransaction(() -> {
+            jdbcTemplate.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?,0))",
+                    "moderation:" + request.actorUserId() + ":" + idempotencyKey);
+            List<Map<String, Object>> existing = jdbcTemplate.queryForList("""
+                    SELECT operation, actor_user_id, request_hash, resource_id, status, expires_at
+                      FROM core.internal_idempotency WHERE idempotency_key=?
+                    """, idempotencyKey);
+            if (!existing.isEmpty()) {
+                Map<String, Object> row = existing.getFirst();
+                String status = (String) row.get("status");
+                Timestamp expiresAt = (Timestamp) row.get("expires_at");
+                if (!"PROCESSING".equals(status) && expiresAt != null && expiresAt.toInstant().isBefore(Instant.now())) {
+                    jdbcTemplate.update("DELETE FROM core.internal_idempotency WHERE idempotency_key=? AND status<>'PROCESSING'",
+                            idempotencyKey);
+                } else {
+                    boolean same = "MODERATE_TEXT".equals(row.get("operation"))
+                            && requestHash.equals(row.get("request_hash"))
+                            && Long.toString(request.actorUserId()).equals(String.valueOf(row.get("actor_user_id")));
+                    if (!same) throw new BusinessException(ErrorCode.CONFLICT_ERROR,
+                            "同一幂等键不能用于不同内容审核请求");
+                    if (!"SUCCEEDED".equals(status) || row.get("resource_id") == null) {
+                        throw new BusinessException(ErrorCode.CONFLICT_ERROR, "内容审核请求正在处理中");
+                    }
+                    return loadAssessment(((Number) row.get("resource_id")).longValue());
+                }
             }
-            return loadAssessment(((Number) row.get("resource_id")).longValue());
+            jdbcTemplate.update("""
+                    INSERT INTO core.internal_idempotency
+                        (idempotency_key, operation, actor_user_id, request_hash, status, expires_at)
+                    VALUES (?, 'MODERATE_TEXT', ?, ?, 'PROCESSING', CURRENT_TIMESTAMP + INTERVAL '1 day')
+                    """, idempotencyKey, request.actorUserId(), requestHash);
+            return null;
+        });
+        if (replayed != null) {
+            return replayed;
         }
-        jdbcTemplate.update("""
-                INSERT INTO core.internal_idempotency
-                    (idempotency_key, operation, actor_user_id, request_hash, status, expires_at)
-                VALUES (?, 'MODERATE_TEXT', ?, ?, 'PROCESSING', CURRENT_TIMESTAMP + INTERVAL '1 day')
-                """, idempotencyKey, request.actorUserId(), requestHash);
-        ModerationAssessment assessment = assess(request);
-        Long factId = appendFact(request, assessment);
-        jdbcTemplate.update("""
-                UPDATE core.internal_idempotency SET resource_id=?, status='SUCCEEDED'
-                 WHERE idempotency_key=? AND status='PROCESSING'
-                """, factId, idempotencyKey);
-        return assessment;
+        try {
+            // Remote TMS call runs outside DB transaction and advisory lock.
+            ModerationAssessment assessment = assess(request);
+            inShortTransaction(() -> {
+                Long factId = appendFact(request, assessment);
+                jdbcTemplate.update("""
+                        UPDATE core.internal_idempotency SET resource_id=?, status='SUCCEEDED'
+                         WHERE idempotency_key=? AND status='PROCESSING'
+                        """, factId, idempotencyKey);
+                return null;
+            });
+            return assessment;
+        } catch (RuntimeException failure) {
+            inShortTransaction(() -> {
+                jdbcTemplate.update("""
+                        DELETE FROM core.internal_idempotency
+                         WHERE idempotency_key=? AND status='PROCESSING'
+                        """, idempotencyKey);
+                return null;
+            });
+            throw failure;
+        }
     }
     @Override
     @Transactional
@@ -183,8 +232,15 @@ public class ContentModerationServiceImpl implements ContentModerationService {
                 """, assessment.result().decision().name(), resourceVersion, assessment.policyVersion(),
                 Timestamp.from(assessment.result().checkedAt()), pictureId, resourceVersion);
         if (changed != 1) {
-            throw new IllegalStateException("Picture changed while moderation result was being committed");
+            throw new BusinessException(ErrorCode.CONFLICT_ERROR, "图片内容已变更，请重新提交审核");
         }
+    }
+
+    private <T> T inShortTransaction(java.util.function.Supplier<T> action) {
+        if (transactionTemplate == null) {
+            return action.get();
+        }
+        return transactionTemplate.execute(status -> action.get());
     }
 
     private ModerationResult configurationFailure(ModerationRequest request) {

@@ -33,6 +33,22 @@ spring:
       password: ${REDIS_PASSWORD:}
       connect-timeout: 5s
 
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USERNAME:picture_mq}
+    password: ${RABBITMQ_PASSWORD:}
+    virtual-host: ${RABBITMQ_VHOST:/}
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
+    listener:
+      simple:
+        acknowledge-mode: manual
+        prefetch: 5
+        auto-startup: ${APP_MQ_ENABLED:false}
+
 internal:
   service:
     token: ${INTERNAL_SERVICE_TOKEN:}
@@ -43,6 +59,20 @@ app:
   upload:
     max-image-size: ${UPLOAD_MAX_IMAGE_SIZE:10MB}
     allowed-mime-types: image/jpeg,image/png,image/webp
+  mq:
+    enabled: ${APP_MQ_ENABLED:false}
+    outbox-poll-ms: ${OUTBOX_POLL_MS:1000}
+    outbox-batch-size: ${OUTBOX_BATCH_SIZE:100}
+    outbox-max-retries: ${OUTBOX_MAX_RETRIES:5}
+  cache:
+    mode: ${APP_CACHE_MODE:multi-level}
+    l1-max-size: ${CACHE_L1_MAX_SIZE:2000}
+    l1-ttl-seconds: ${CACHE_L1_TTL_SECONDS:45}
+    l2-ttl-seconds: ${CACHE_L2_TTL_SECONDS:300}
+    l2-jitter-seconds: ${CACHE_L2_JITTER_SECONDS:60}
+    empty-ttl-seconds: ${CACHE_EMPTY_TTL_SECONDS:30}
+    identity-l1-ttl-seconds: ${CACHE_IDENTITY_L1_TTL_SECONDS:15}
+    pubsub-enabled: ${CACHE_PUBSUB_ENABLED:true}
 
 content:
   safety:
@@ -86,9 +116,17 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,prometheus
   endpoint:
     health:
       probes:
         enabled: true
       show-details: never
+  tracing:
+    sampling:
+      probability: ${OTEL_TRACING_SAMPLE_PROBABILITY:1.0}
+  otlp:
+    tracing:
+      endpoint: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:http://localhost:4318/v1/traces}
+      export:
+        enabled: ${OTEL_TRACING_EXPORT_ENABLED:false}

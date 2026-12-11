@@ -58,10 +58,28 @@ public class PictureLifecycleController {
 
     @GetMapping("/public")
     public BaseResponse<?> publicPictures(@RequestParam(defaultValue = "1") long page,
-                                          @RequestParam(defaultValue = "20") long pageSize) {
+                                          @RequestParam(defaultValue = "20") long pageSize,
+                                          @RequestParam(required = false) String category,
+                                          @RequestParam(required = false) java.util.List<String> tags,
+                                          @RequestParam(required = false) String keyword,
+                                          @RequestParam(required = false) java.time.Instant cursorCreatedAt,
+                                          @RequestParam(required = false) Long cursorId) {
         ThrowUtils.throwIf(page < 1 || pageSize < 1 || pageSize > 100, ErrorCode.PARAMS_ERROR);
-        var result = pictureLifecycleService.publicPictures(page, pageSize);
-        return ResultUtils.success(java.util.Map.of("records", result.getRecords(), "page", page,
-                "pageSize", pageSize, "total", result.getTotal()));
+        ThrowUtils.throwIf((cursorCreatedAt == null) != (cursorId == null), ErrorCode.PARAMS_ERROR,
+                "游标参数 cursorCreatedAt 与 cursorId 必须成对传入");
+        var query = new PictureLifecycleService.PublicGalleryQuery(
+                page, pageSize, category, tags, keyword, cursorCreatedAt, cursorId);
+        var result = pictureLifecycleService.queryPublicPictures(query);
+        var body = new java.util.LinkedHashMap<String, Object>();
+        body.put("records", result.records());
+        body.put("page", result.page());
+        body.put("pageSize", result.pageSize());
+        body.put("total", result.total());
+        if (result.nextCursorCreatedAt() != null && result.nextCursorId() != null) {
+            body.put("nextCursorCreatedAt", result.nextCursorCreatedAt().toString());
+            body.put("nextCursorId", result.nextCursorId());
+        }
+        body.put("hasMore", result.hasMore());
+        return ResultUtils.success(body);
     }
 }

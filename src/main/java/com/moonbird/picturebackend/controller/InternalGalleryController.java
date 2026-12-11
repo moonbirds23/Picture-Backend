@@ -89,13 +89,10 @@ public class InternalGalleryController {
     @PostMapping("/batch-authorize") public BaseResponse<?> batch(@RequestBody Batch body,HttpServletRequest request){
         User actor=actor(request);
         ThrowUtils.throwIf(body.pictureIds()==null || body.pictureIds().size()>100 || !Set.of("VIEW","REFERENCE","EDIT").contains(body.operation()==null?"":body.operation()),ErrorCode.PARAMS_ERROR);
-        List<Map<String,Object>> allowed=new ArrayList<>();
-        for(Long id:body.pictureIds().stream().distinct().toList()) {
-            ThrowUtils.throwIf(id==null || id<=0,ErrorCode.PARAMS_ERROR);
-            try{allowed.add(view(authorization.requirePicture(id,actor,body.operation()),actor));}
-            catch(BusinessException denied){if(denied.getCode()!=ErrorCode.NOT_FOUND_ERROR.getCode())throw denied;}
-        }
-        return ResultUtils.success(allowed);
+        List<Long> distinctIds = body.pictureIds().stream().distinct().toList();
+        for(Long id:distinctIds) ThrowUtils.throwIf(id==null || id<=0,ErrorCode.PARAMS_ERROR);
+        List<Picture> authorized = authorization.filterAuthorizedPictures(distinctIds, actor, body.operation());
+        return ResultUtils.success(batchViews(authorized, actor));
     }
     @PostMapping("/catalog") public BaseResponse<?> catalog(@RequestBody Catalog body,HttpServletRequest request){
         User actor=actor(request);
@@ -109,7 +106,11 @@ public class InternalGalleryController {
         if(scope!=CatalogScope.EXPLICIT_IDS)args.add(actor.getId());
         if(scope==CatalogScope.PERSONAL_FAVORITES)args.add(actor.getId());
         if(scope==CatalogScope.EXPLICIT_IDS)args.addAll(explicitIds);
-        if(body.keyword()!=null && !body.keyword().isBlank()){where+=" AND (p.name ILIKE ? OR p.introduction ILIKE ?)";args.add("%"+body.keyword()+"%");args.add("%"+body.keyword()+"%");}
+        if(body.keyword()!=null && !body.keyword().isBlank()){
+            String escaped = body.keyword().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+            where+=" AND (p.name ILIKE ? ESCAPE '\\' OR p.introduction ILIKE ? ESCAPE '\\')";
+            args.add("%"+escaped+"%");args.add("%"+escaped+"%");
+        }
         if(body.category()!=null && !body.category().isBlank()){where+=" AND p.category=?";args.add(body.category());}
         if(body.sourceType()!=null && !body.sourceType().isBlank()){where+=" AND p.source_type=?";args.add(body.sourceType().toUpperCase(Locale.ROOT));}
         if(body.tags()!=null && !body.tags().isEmpty()){where+=" AND p.tags @> ?::jsonb";args.add(cn.hutool.json.JSONUtil.toJsonStr(body.tags()));}
@@ -118,8 +119,9 @@ public class InternalGalleryController {
                 :jdbc.queryForObject("SELECT COUNT(*) FROM core.picture p WHERE "+where,Long.class,args.toArray());
         args.add(body.limit());args.add(body.offset());
         var ids=jdbc.queryForList("SELECT p.id FROM core.picture p WHERE "+where+" ORDER BY p.updated_at DESC,p.id LIMIT ? OFFSET ?",Long.class,args.toArray());
-        var records=new ArrayList<Map<String,Object>>();
-        for(Long id:ids)try{records.add(view(authorization.requirePicture(id,actor,"REFERENCE"),actor));}catch(BusinessException denied){if(denied.getCode()!=40400)throw denied;}
+        // Batched authorization + batched ai_status & favorites eliminates 3N+1 query storm.
+        List<Picture> authorized = authorization.filterAuthorizedPictures(ids, actor, "REFERENCE");
+        var records = batchViews(authorized, actor);
         return ResultUtils.success(Map.of("records",records,"total",total==null?records.size():total));
     }
     @GetMapping("/{pictureId}/content") public void content(@PathVariable Long pictureId,HttpServletRequest request,HttpServletResponse response) throws java.io.IOException {
@@ -143,7 +145,36 @@ public class InternalGalleryController {
                 """,pictureId,body.sourceVersion(),body.profileStatus(),body.vectorStatus());
         return ResultUtils.success(true);
     }
-    private Map<String,Object> view(Picture p,User actor){
+    private List<Map<String,Object>> batchViews(List<Picture> pics, User actor) {
+        if (pics == null || pics.isEmpty()) return List.of();
+        List<Long> ids = pics.stream().map(Picture::getId).toList();
+        String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
+
+        Map<Long, Map<String, Object>> aiByPicId = new HashMap<>();
+        jdbc.query("SELECT picture_id, source_version, profile_status, vector_status FROM core.picture_ai_status WHERE picture_id IN (" + placeholders + ")",
+                rs -> {
+                    Map<String, Object> row = new HashMap<>();
+                    row.put("source_version", rs.getLong("source_version"));
+                    row.put("profile_status", rs.getString("profile_status"));
+                    row.put("vector_status", rs.getString("vector_status"));
+                    aiByPicId.put(rs.getLong("picture_id"), row);
+                }, ids.toArray());
+
+        List<Object> favArgs = new ArrayList<>(ids.size() + 1);
+        favArgs.add(actor.getId());
+        favArgs.addAll(ids);
+        Set<Long> favIds = new HashSet<>(jdbc.queryForList(
+                "SELECT picture_id FROM core.user_picture_favorite WHERE user_id=? AND picture_id IN (" + placeholders + ")",
+                Long.class, favArgs.toArray()));
+
+        List<Map<String, Object>> result = new ArrayList<>(pics.size());
+        for (Picture p : pics) {
+            result.add(view(p, aiByPicId.get(p.getId()), favIds.contains(p.getId())));
+        }
+        return result;
+    }
+
+    private Map<String,Object> view(Picture p, Map<String,Object> aiRow, boolean favorited){
         var m=new LinkedHashMap<String,Object>();
         m.put("id",p.getId());m.put("url","/api/v1/pictures/"+p.getId()+"/content");m.put("name",p.getName());m.put("introduction",p.getIntroduction());m.put("category",p.getCategory());
         m.put("tags",p.getTags()==null?List.of():cn.hutool.json.JSONUtil.toList(p.getTags(),String.class));
@@ -153,12 +184,12 @@ public class InternalGalleryController {
         m.put("picHash",p.getPicHash());m.put("storageLocation",p.getStorageLocation());
         m.put("resourceVersion",String.valueOf(p.getResourceVersion()));
         m.put("moderationState",p.getModerationState());
-        var ai=jdbc.queryForList("SELECT profile_status,vector_status FROM core.picture_ai_status WHERE picture_id=? AND source_version=?",p.getId(),p.getResourceVersion());
-        m.put("profileStatus",ai.isEmpty()?"NOT_ANALYZED":ai.getFirst().get("profile_status"));
-        m.put("vectorStatus",ai.isEmpty()?"NOT_INDEXED":ai.getFirst().get("vector_status"));
+        boolean versionMatched = aiRow != null && Objects.equals(p.getResourceVersion(), aiRow.get("source_version"));
+        m.put("profileStatus", versionMatched ? aiRow.get("profile_status") : "NOT_ANALYZED");
+        m.put("vectorStatus", versionMatched ? aiRow.get("vector_status") : "NOT_INDEXED");
         m.put("createTime",p.getCreatedAt()==null?null:p.getCreatedAt().toInstant().atOffset(java.time.ZoneOffset.UTC).toLocalDateTime());
         m.put("updateTime",p.getUpdatedAt()==null?null:p.getUpdatedAt().toInstant().atOffset(java.time.ZoneOffset.UTC).toLocalDateTime());
-        m.put("favorited",jdbc.queryForObject("SELECT EXISTS(SELECT 1 FROM core.user_picture_favorite WHERE user_id=? AND picture_id=?)",Boolean.class,actor.getId(),p.getId()));
+        m.put("favorited", favorited);
         return m;
     }
 }

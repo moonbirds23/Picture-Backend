@@ -17,6 +17,7 @@ public enum ErrorCode {
     NO_AUTH_ERROR(40300, "无权限"),
     NOT_FOUND_ERROR(40400, "请求数据不存在"),
     CONFLICT_ERROR(40900, "请求状态冲突"),
+    SPACE_QUOTA_EXCEEDED(40901, "空间额度不足"),
     FORBIDDEN_ERROR(40300, "禁止访问"),
     REGISTRATION_DISABLED(40301, "当前为邀请制，暂不开放注册"),
     INTERNAL_SERVICE_ERROR(50200, "内部服务调用失败"),

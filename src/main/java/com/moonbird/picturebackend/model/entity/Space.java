@@ -18,6 +18,7 @@ public class Space implements java.io.Serializable {
     private Long maxPictureCount;
     private Long totalSizeBytes;
     private Long totalPictureCount;
+    private Long version;
     @TableField(fill=FieldFill.INSERT)
     private Date createdAt;
     @TableField(fill=FieldFill.INSERT_UPDATE)

@@ -110,6 +110,10 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
 
     @Resource private ContentModerationService contentModerationService;
     @Resource private ModerationPolicy moderationPolicy;
+    @Resource private com.moonbird.picturebackend.service.quota.SpaceQuotaGuard spaceQuotaGuard;
+    @Resource private com.moonbird.picturebackend.mq.PictureOutboxService outboxService;
+    @Resource private com.moonbird.picturebackend.cache.PublicPictureCacheManager publicPictureCacheManager;
+    @org.springframework.beans.factory.annotation.Value("${app.mq.enabled:false}") private boolean mqEnabled;
 
     @Override
     public UploadOutcome uploadPictureOutcome(Object inputSource, PictureUploadRequest request, User loginUser) {
@@ -154,9 +158,27 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
             authorization.requireSpace(spaceId, loginUser, "EDIT");
         }
         Long targetSpaceId = spaceId;
+        long oldPicSize = oldPicture == null || oldPicture.getPicSize() == null ? 0L : oldPicture.getPicSize();
+        long deltaCount = oldPicture == null ? 1L : 0L;
+        long estimatedDeltaSize = sourceFile.getSize() - oldPicSize;
+        com.moonbird.picturebackend.service.quota.QuotaReservation reservation = targetSpaceId == null
+                ? com.moonbird.picturebackend.service.quota.QuotaReservation.NONE
+                : spaceQuotaGuard.preCheckAndReserve(targetSpaceId, deltaCount, estimatedDeltaSize);
+        java.util.concurrent.atomic.AtomicBoolean reservationReleased = new java.util.concurrent.atomic.AtomicBoolean();
+        Runnable releaseReservation = () -> {
+            if (reservationReleased.compareAndSet(false, true)) {
+                spaceQuotaGuard.rollbackReservation(reservation);
+            }
+        };
         String prefix = spaceId == null ? "picture/" + loginUser.getId() : "space/" + spaceId;
         PictureUploadTemplate uploader = inputSource instanceof String ? urlPictureUpload : filePictureUpload;
-        UploadPictureResult uploaded = uploader.uploadPicture(inputSource, prefix);
+        UploadPictureResult uploaded;
+        try {
+            uploaded = uploader.uploadPicture(inputSource, prefix);
+        } catch (RuntimeException failure) {
+            releaseReservation.run();
+            throw failure;
+        }
         java.util.concurrent.atomic.AtomicBoolean cleaned = new java.util.concurrent.atomic.AtomicBoolean();
         Runnable cleanup = () -> {
             if (cleaned.compareAndSet(false, true)) {
@@ -174,6 +196,7 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
                             public void afterCompletion(int completionStatus) {
                                 if (completionStatus == STATUS_ROLLED_BACK) {
                                     cleanup.run();
+                                    releaseReservation.run();
                                 }
                             }
                         });
@@ -187,6 +210,7 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
                         .isNull(Picture::getDeletedAt).one();
                 if (duplicate != null) {
                     cleanup.run();
+                    releaseReservation.run();
                     return duplicate;
                 }
                 Picture picture = new Picture();
@@ -225,15 +249,16 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
                         persisted.getResourceVersion(), moderation);
                 created.set(pictureId == null);
                 if (targetSpaceId != null) {
-                    long deltaSize = picture.getPicSize() - (oldPicture == null ? 0 : oldPicture.getPicSize());
-                    long deltaCount = oldPicture == null ? 1 : 0;
-                    boolean updated = spaceService.lambdaUpdate().eq(Space::getId, targetSpaceId)
-                            .apply("total_size_bytes + {0} <= max_size_bytes", deltaSize)
-                            .apply("total_picture_count + {0} <= max_picture_count", deltaCount)
-                                                                                    .setSql("total_size_bytes = total_size_bytes + " + deltaSize)
-                            .setSql("total_picture_count = total_picture_count + " + deltaCount).update();
-                    ThrowUtils.throwIf(!updated, ErrorCode.OPERATION_ERROR, "空间额度不足");
+                    long actualPicSize = picture.getPicSize() == null ? 0L : picture.getPicSize();
+                    long actualDeltaSize = actualPicSize - oldPicSize;
+                    spaceQuotaGuard.commitInTransaction(reservation.withActualDeltaSize(actualDeltaSize));
                 }
+                Picture latestForEvent = getById(picture.getId());
+                outboxService.recordEvent(
+                        oldPicture == null ? com.moonbird.picturebackend.mq.PictureEventConstants.ROUTING_UPLOADED
+                                : com.moonbird.picturebackend.mq.PictureEventConstants.ROUTING_UPDATED,
+                        latestForEvent != null ? latestForEvent : picture,
+                        List.of());
                 if (oldPicture != null) {
                     objectCleanupService.enqueue("PICTURE_REPLACED",oldPicture.getObjectKey(),oldPicture.getThumbnailObjectKey());
                     org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
@@ -248,6 +273,7 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
             });
         } catch (RuntimeException failure) {
             cleanup.run();
+            releaseReservation.run();
             throw failure;
         }
         ThrowUtils.throwIf(result == null, ErrorCode.OPERATION_ERROR);
@@ -546,20 +572,26 @@ public class PictureServiceImpl extends ServiceImpl<PictureMapper, Picture>
             // 释放额度
             Long spaceId = oldPicture.getSpaceId();
             if (spaceId != null) {
-                boolean update = spaceService.lambdaUpdate()
-                        .eq(Space::getId, spaceId)
-                                                                        .setSql("total_size_bytes = total_size_bytes - " + oldPicture.getPicSize())
-                        .setSql("total_picture_count = total_picture_count - 1")
-                        .update();
-                ThrowUtils.throwIf(!update, ErrorCode.OPERATION_ERROR, "额度更新失败");
+                long releaseSize = oldPicture.getPicSize() == null ? 0L : oldPicture.getPicSize();
+                spaceQuotaGuard.releaseOnDeleteInTransaction(spaceId, releaseSize);
             }
             objectCleanupService.enqueue("PICTURE_DELETED",oldPicture.getObjectKey(),oldPicture.getThumbnailObjectKey());
-            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
-                    new org.springframework.transaction.support.TransactionSynchronization() {
-                        @Override public void afterCommit(){
-                            objectCleanupService.processKeys(oldPicture.getObjectKey(),oldPicture.getThumbnailObjectKey());
-                        }
-                    });
+            java.util.List<String> deleteKeys = new java.util.ArrayList<>();
+            if (oldPicture.getObjectKey() != null) deleteKeys.add(oldPicture.getObjectKey());
+            if (oldPicture.getThumbnailObjectKey() != null) deleteKeys.add(oldPicture.getThumbnailObjectKey());
+            outboxService.recordEvent(com.moonbird.picturebackend.mq.PictureEventConstants.ROUTING_DELETED, oldPicture, deleteKeys);
+            publicPictureCacheManager.evictPictureDetailAfterCommit(pictureId);
+            if ("PUBLIC".equals(oldPicture.getVisibility())) {
+                publicPictureCacheManager.evictPublicGalleryAfterCommit();
+            }
+            if (!mqEnabled) {
+                org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                        new org.springframework.transaction.support.TransactionSynchronization() {
+                            @Override public void afterCommit(){
+                                objectCleanupService.processKeys(oldPicture.getObjectKey(),oldPicture.getThumbnailObjectKey());
+                            }
+                        });
+            }
             return true;
         });
 

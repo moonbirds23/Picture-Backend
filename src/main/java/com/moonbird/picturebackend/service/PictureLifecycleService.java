@@ -1,10 +1,14 @@
 package com.moonbird.picturebackend.service;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.moonbird.picturebackend.cache.PublicPicturePageResult;
 import com.moonbird.picturebackend.model.entity.Picture;
 import com.moonbird.picturebackend.model.entity.User;
 import com.moonbird.picturebackend.model.vo.PictureVO;
 import org.springframework.web.multipart.MultipartFile;
+
+import java.time.Instant;
+import java.util.List;
 
 /**
  * Stage C picture lifecycle operations.
@@ -41,6 +45,21 @@ public interface PictureLifecycleService {
      * deleted; cannot be overridden by the caller.
      */
     Page<PictureVO> publicPictures(long current, long size);
+
+    record PublicGalleryQuery(long page, long pageSize, String category, List<String> tags,
+                              String keyword, Instant cursorCreatedAt, Long cursorId) {
+        public String cacheSignature(String policyVersion) {
+            return "p=" + page + "|s=" + pageSize
+                    + "|c=" + (category == null ? "" : category.trim())
+                    + "|t=" + (tags == null ? "" : String.join(",", tags))
+                    + "|k=" + (keyword == null ? "" : keyword.trim())
+                    + "|cc=" + (cursorCreatedAt == null ? "" : cursorCreatedAt.toEpochMilli())
+                    + "|ci=" + (cursorId == null ? "" : cursorId)
+                    + "|pv=" + (policyVersion == null ? "" : policyVersion);
+        }
+    }
+
+    PublicPicturePageResult queryPublicPictures(PublicGalleryQuery query);
 
     /**
      * Internal entry used by ai-agent to persist a generated picture. New rows

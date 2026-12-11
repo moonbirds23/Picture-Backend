@@ -22,18 +22,23 @@ import com.moonbird.picturebackend.service.PictureService;
 import com.moonbird.picturebackend.service.SpaceService;
 import com.moonbird.picturebackend.service.UserService;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.multipart.MultipartFile;
 
 import jakarta.annotation.Resource;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * Implementation of the approved Stage C picture lifecycle.
@@ -82,40 +87,66 @@ public class PictureLifecycleServiceImpl implements PictureLifecycleService {
     @Resource
     private CosManager cosManager;
 
+    @Resource
+    private TransactionTemplate transactionTemplate;
+
+    @Resource
+    private com.moonbird.picturebackend.mq.PictureOutboxService outboxService;
+
+    @Resource
+    private com.moonbird.picturebackend.cache.PublicPictureCacheManager publicPictureCacheManager;
+
     @Override
-    @Transactional
     public Picture publish(Long pictureId, User actor) {
-        jdbcTemplate.queryForList("SELECT id FROM core.picture WHERE id=? FOR UPDATE", pictureId);
-        Picture picture = requireOwnedPicture(pictureId, actor);
-        ThrowUtils.throwIf(!(STATE_NOT_SUBMITTED.equals(picture.getReviewState())
-                        || STATE_REJECTED.equals(picture.getReviewState())),
+        // 1. Read snapshot and validate state OUTSIDE any DB transaction/row lock.
+        Picture snapshot = requireOwnedPicture(pictureId, actor);
+        ThrowUtils.throwIf(!(STATE_NOT_SUBMITTED.equals(snapshot.getReviewState())
+                        || STATE_REJECTED.equals(snapshot.getReviewState())),
                 ErrorCode.CONFLICT_ERROR, "当前图片状态不能提交审核");
+        Long expectedVersion = snapshot.getResourceVersion();
+
+        // 2. Perform slow COS download and remote IMS moderation completely outside DB tx.
         byte[] controlledBytes;
-        try (var object = cosManager.getObject(picture.getObjectKey());
+        try (var object = cosManager.getObject(snapshot.getObjectKey());
              var stream = object.getObjectContent()) {
             controlledBytes = stream.readAllBytes();
         } catch (Exception exception) {
             throw new BusinessException(ErrorCode.SAFETY_SERVICE_UNAVAILABLE, "无法取得受控图片进行发布审核");
         }
         var publicationRequest = new ModerationRequest(actor.getId(), ModerationScene.PUBLICATION,
-                Long.toString(pictureId), pictureId, picture.getResourceVersion(),
-                sha256Bytes(controlledBytes), mediaType(picture.getPicFormat()), controlledBytes);
+                Long.toString(pictureId), pictureId, expectedVersion,
+                sha256Bytes(controlledBytes), mediaType(snapshot.getPicFormat()), controlledBytes);
         var publication = contentModerationService.assessAndRecord(publicationRequest);
         ThrowUtils.throwIf(publication.result().decision() == ModerationDecision.BLOCK,
                 ErrorCode.CONTENT_BLOCKED);
         ThrowUtils.throwIf(publication.result().decision() == ModerationDecision.REVIEW,
                 ErrorCode.CONTENT_REVIEW_REQUIRED);
         ThrowUtils.throwIf(!publication.result().allowsProceeding(), ErrorCode.SAFETY_SERVICE_UNAVAILABLE);
-        Picture update = new Picture();
-        update.setId(pictureId);
-        update.setVisibility("PUBLIC");
-        update.setReviewState(STATE_PENDING);
-        update.setReviewStatus(PictureReviewStatusEnum.REVIEWING.getValue());
-        update.setReviewMessage(null);
-        update.setReviewerId(null);
-        update.setReviewTime(null);
-        ThrowUtils.throwIf(!pictureService.updateById(update), ErrorCode.OPERATION_ERROR);
-        return pictureService.getById(pictureId);
+
+        // 3. Short DB transaction: re-lock, verify resource_version did not change, and transition state.
+        return transactionTemplate.execute(status -> {
+            jdbcTemplate.queryForList("SELECT id FROM core.picture WHERE id=? FOR UPDATE", pictureId);
+            Picture current = requireOwnedPicture(pictureId, actor);
+            ThrowUtils.throwIf(!Objects.equals(expectedVersion, current.getResourceVersion()),
+                    ErrorCode.CONFLICT_ERROR, "图片内容已变更，请重新提交审核");
+            ThrowUtils.throwIf(!(STATE_NOT_SUBMITTED.equals(current.getReviewState())
+                            || STATE_REJECTED.equals(current.getReviewState())),
+                    ErrorCode.CONFLICT_ERROR, "当前图片状态不能提交审核");
+            Picture update = new Picture();
+            update.setId(pictureId);
+            update.setVisibility("PUBLIC");
+            update.setReviewState(STATE_PENDING);
+            update.setReviewStatus(PictureReviewStatusEnum.REVIEWING.getValue());
+            update.setReviewMessage(null);
+            update.setReviewerId(null);
+            update.setReviewTime(null);
+            ThrowUtils.throwIf(!pictureService.updateById(update), ErrorCode.OPERATION_ERROR);
+            Picture published = pictureService.getById(pictureId);
+            outboxService.recordEvent(
+                    com.moonbird.picturebackend.mq.PictureEventConstants.ROUTING_VISIBILITY_CHANGED,
+                    published, List.of());
+            return published;
+        });
     }
 
     @Override
@@ -156,7 +187,13 @@ public class PictureLifecycleServiceImpl implements PictureLifecycleService {
                 """, pictureId, reviewer.getId(), normalizedDecision, message);
 
         completeIdempotency(idempotencyKey, pictureId);
-        return pictureService.getById(pictureId);
+        Picture reviewed = pictureService.getById(pictureId);
+        outboxService.recordEvent(
+                com.moonbird.picturebackend.mq.PictureEventConstants.ROUTING_VISIBILITY_CHANGED,
+                reviewed, List.of());
+        publicPictureCacheManager.evictPublicGalleryAfterCommit();
+        publicPictureCacheManager.evictPictureDetailAfterCommit(pictureId);
+        return reviewed;
     }
 
     @Override
@@ -181,30 +218,183 @@ public class PictureLifecycleServiceImpl implements PictureLifecycleService {
 
     @Override
     public Page<PictureVO> publicPictures(long current, long size) {
-        long safeCurrent = Math.max(1, current);
-        long safeSize = Math.min(Math.max(1, size), 100);
-        Page<Picture> page = pictureService.lambdaQuery()
-                .eq(Picture::getVisibility, "PUBLIC")
-                .eq(Picture::getReviewState, STATE_APPROVED)
-                .eq(Picture::getModerationState, ModerationDecision.PASS.name())
-                .apply("moderated_resource_version = resource_version")
-                .eq(Picture::getModerationPolicyVersion, contentModerationService.policyVersion())
-                .isNull(Picture::getDeletedAt)
-                .orderByDesc(Picture::getCreatedAt)
-                .orderByDesc(Picture::getId)
-                .page(new Page<>(safeCurrent, safeSize));
-        Page<PictureVO> result = new Page<>(page.getCurrent(), page.getSize(), page.getTotal());
-        result.setRecords(page.getRecords().stream().map(PictureVO::objToVo).toList());
-        return result;
+        var result = queryPublicPictures(new PublicGalleryQuery(current, size, null, null, null, null, null));
+        Page<PictureVO> page = new Page<>(result.page(), result.pageSize(), result.total());
+        page.setRecords(result.records());
+        return page;
     }
 
     @Override
-    @Transactional
+    public com.moonbird.picturebackend.cache.PublicPicturePageResult queryPublicPictures(PublicGalleryQuery query) {
+        long safePage = Math.max(1L, query.page());
+        long safeSize = Math.min(Math.max(1L, query.pageSize()), 100L);
+        PublicGalleryQuery normalized = new PublicGalleryQuery(
+                safePage, safeSize,
+                StrUtil.isBlank(query.category()) ? null : query.category().trim(),
+                query.tags() == null || query.tags().isEmpty() ? null : query.tags(),
+                StrUtil.isBlank(query.keyword()) ? null : query.keyword().trim(),
+                query.cursorCreatedAt(), query.cursorId());
+        String policyVersion = contentModerationService.policyVersion();
+        return publicPictureCacheManager.getOrLoadPublicPage(
+                normalized.cacheSignature(policyVersion),
+                () -> queryPublicPicturesFromDb(normalized, policyVersion));
+    }
+
+    private com.moonbird.picturebackend.cache.PublicPicturePageResult queryPublicPicturesFromDb(
+            PublicGalleryQuery query, String policyVersion) {
+        StringBuilder where = new StringBuilder(
+                "visibility = 'PUBLIC' AND review_status = 'APPROVED'"
+                        + " AND moderation_state = 'PASS'"
+                        + " AND moderated_resource_version = resource_version"
+                        + " AND moderation_policy_version = ?"
+                        + " AND deleted_at IS NULL");
+        List<Object> baseArgs = new java.util.ArrayList<>();
+        baseArgs.add(policyVersion);
+
+        if (query.category() != null) {
+            where.append(" AND category = ?");
+            baseArgs.add(query.category());
+        }
+        if (query.tags() != null) {
+            where.append(" AND tags @> ?::jsonb");
+            baseArgs.add(cn.hutool.json.JSONUtil.toJsonStr(query.tags()));
+        }
+        if (query.keyword() != null) {
+            String escaped = escapeLike(query.keyword());
+            where.append(" AND (name ILIKE ? ESCAPE '\\' OR introduction ILIKE ? ESCAPE '\\')");
+            baseArgs.add("%" + escaped + "%");
+            baseArgs.add("%" + escaped + "%");
+        }
+
+        boolean cursorMode = query.cursorCreatedAt() != null && query.cursorId() != null;
+        long total = -1L;
+        if (!cursorMode) {
+            Long counted = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM core.picture WHERE " + where, Long.class, baseArgs.toArray());
+            total = counted == null ? 0L : counted;
+            if (total == 0L) {
+                return new com.moonbird.picturebackend.cache.PublicPicturePageResult(
+                        List.of(), query.page(), query.pageSize(), 0L, null, null, false);
+            }
+        }
+
+        List<Picture> rows;
+        long offset = (query.page() - 1L) * query.pageSize();
+        if (cursorMode) {
+            List<Object> args = new java.util.ArrayList<>(baseArgs);
+            args.add(Timestamp.from(query.cursorCreatedAt()));
+            args.add(query.cursorId());
+            args.add(query.pageSize() + 1L);
+            String sql = "SELECT " + PUBLIC_PICTURE_COLUMNS + " FROM core.picture WHERE " + where
+                    + " AND (created_at, id) < (?, ?)"
+                    + " ORDER BY created_at DESC, id DESC LIMIT ?";
+            rows = jdbcTemplate.query(sql, PUBLIC_PICTURE_ROW_MAPPER, args.toArray());
+        } else if (offset >= 1000L) {
+            // Deep pagination: deferred join scanning only the partial index for IDs before heap fetch.
+            List<Object> args = new java.util.ArrayList<>(baseArgs);
+            args.add(query.pageSize());
+            args.add(offset);
+            String sql = "SELECT " + PUBLIC_PICTURE_COLUMNS_P + " FROM core.picture p JOIN ("
+                    + "SELECT id FROM core.picture WHERE " + where
+                    + " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
+                    + ") sub ON p.id = sub.id ORDER BY p.created_at DESC, p.id DESC";
+            rows = jdbcTemplate.query(sql, PUBLIC_PICTURE_ROW_MAPPER, args.toArray());
+        } else {
+            List<Object> args = new java.util.ArrayList<>(baseArgs);
+            args.add(query.pageSize());
+            args.add(offset);
+            String sql = "SELECT " + PUBLIC_PICTURE_COLUMNS + " FROM core.picture WHERE " + where
+                    + " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?";
+            rows = jdbcTemplate.query(sql, PUBLIC_PICTURE_ROW_MAPPER, args.toArray());
+        }
+
+        boolean hasMore;
+        if (cursorMode) {
+            hasMore = rows.size() > query.pageSize();
+            if (hasMore) {
+                rows = rows.subList(0, (int) query.pageSize());
+            }
+        } else {
+            hasMore = offset + rows.size() < total;
+        }
+
+        Instant nextCreatedAt = null;
+        Long nextId = null;
+        if (!rows.isEmpty()) {
+            Picture last = rows.getLast();
+            if (last.getCreatedAt() != null) {
+                nextCreatedAt = last.getCreatedAt().toInstant();
+                nextId = last.getId();
+            }
+        }
+
+        List<PictureVO> vos = rows.stream().map(PictureVO::objToVo).toList();
+        return new com.moonbird.picturebackend.cache.PublicPicturePageResult(
+                vos, query.page(), query.pageSize(), Math.max(0L, total), nextCreatedAt, nextId, hasMore);
+    }
+
+    private static String escapeLike(String raw) {
+        return raw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+    }
+
+    private static final String PUBLIC_PICTURE_COLUMNS =
+            "id, name, introduction, category, tags::text AS tags, pic_size, pic_width, pic_height, pic_scale,"
+                    + " pic_format, pic_color, owner_user_id, space_id, object_key, thumbnail_object_key,"
+                    + " pic_hash, source_type, storage_location, visibility, review_status, resource_version,"
+                    + " moderation_state, moderated_resource_version, moderation_policy_version, moderated_at,"
+                    + " created_at, updated_at";
+
+    private static final String PUBLIC_PICTURE_COLUMNS_P =
+            "p.id, p.name, p.introduction, p.category, p.tags::text AS tags, p.pic_size, p.pic_width, p.pic_height, p.pic_scale,"
+                    + " p.pic_format, p.pic_color, p.owner_user_id, p.space_id, p.object_key, p.thumbnail_object_key,"
+                    + " p.pic_hash, p.source_type, p.storage_location, p.visibility, p.review_status, p.resource_version,"
+                    + " p.moderation_state, p.moderated_resource_version, p.moderation_policy_version, p.moderated_at,"
+                    + " p.created_at, p.updated_at";
+
+    private static final org.springframework.jdbc.core.RowMapper<Picture> PUBLIC_PICTURE_ROW_MAPPER = (rs, rowNum) -> {
+        Picture p = new Picture();
+        p.setId(rs.getLong("id"));
+        p.setName(rs.getString("name"));
+        p.setIntroduction(rs.getString("introduction"));
+        p.setCategory(rs.getString("category"));
+        p.setTags(rs.getString("tags"));
+        p.setPicSize((Long) rs.getObject("pic_size"));
+        p.setPicWidth((Integer) rs.getObject("pic_width"));
+        p.setPicHeight((Integer) rs.getObject("pic_height"));
+        p.setPicScale((Double) rs.getObject("pic_scale"));
+        p.setPicFormat(rs.getString("pic_format"));
+        p.setPicColor(rs.getString("pic_color"));
+        p.setOwnerUserId((Long) rs.getObject("owner_user_id"));
+        p.setSpaceId((Long) rs.getObject("space_id"));
+        p.setObjectKey(rs.getString("object_key"));
+        p.setThumbnailObjectKey(rs.getString("thumbnail_object_key"));
+        p.setPicHash(rs.getString("pic_hash"));
+        p.setSourceType(rs.getString("source_type"));
+        p.setStorageLocation(rs.getString("storage_location"));
+        p.setVisibility(rs.getString("visibility"));
+        p.setReviewState(rs.getString("review_status"));
+        p.setResourceVersion((Long) rs.getObject("resource_version"));
+        p.setModerationState(rs.getString("moderation_state"));
+        p.setModeratedResourceVersion((Long) rs.getObject("moderated_resource_version"));
+        p.setModerationPolicyVersion(rs.getString("moderation_policy_version"));
+        Timestamp modAt = rs.getTimestamp("moderated_at");
+        if (modAt != null) p.setModeratedAt(new java.util.Date(modAt.getTime()));
+        Timestamp createdAt = rs.getTimestamp("created_at");
+        if (createdAt != null) p.setCreatedAt(new java.util.Date(createdAt.getTime()));
+        Timestamp updatedAt = rs.getTimestamp("updated_at");
+        if (updatedAt != null) p.setUpdatedAt(new java.util.Date(updatedAt.getTime()));
+        return p;
+    };
+
+    @Override
     public Picture createGenerated(MultipartFile file, String name, Long spaceId, User actor, String idempotencyKey,
                                    Provenance provenance)
             throws Exception {
         requireWithinUploadLimit(file, "生成图片文件为空");
         ThrowUtils.throwIf(actor == null, ErrorCode.NOT_LOGIN_ERROR);
+        Provenance effectiveProvenance = provenance == null
+                ? new Provenance(null, null, null, null, null, null, null) : provenance;
+        validateProvenanceAll(effectiveProvenance);
         byte[] bytes = file.getBytes();
         String contentHash = sha256Bytes(bytes);
         String requestHash = sha256Bytes(bytes, actor.getId() + ":" + StrUtil.nullToEmpty(name) + ":" + spaceId);
@@ -213,46 +403,55 @@ public class PictureLifecycleServiceImpl implements PictureLifecycleService {
             authorization.requireSpace(spaceId, actor, "EDIT");
         }
 
-        Long existingResourceId = beginIdempotency(idempotencyKey, OPERATION_GENERATED, actor.getId(), requestHash);
+        // Short tx 1: claim PROCESSING slot and release DB connection before remote IMS/COS I/O.
+        Long existingResourceId = transactionTemplate.execute(
+                status -> beginIdempotency(idempotencyKey, OPERATION_GENERATED, actor.getId(), requestHash));
         if (existingResourceId != null) {
             return requirePicture(existingResourceId);
         }
 
-        // Same-owner hash dedupe: return the existing record without rewriting its
-        // source type. This distinguishes "new" from "dedupe-hit" for AI saves.
-        Picture duplicate = pictureService.lambdaQuery()
-                .eq(Picture::getOwnerUserId, actor.getId())
-                .eq(Picture::getPicHash, contentHash)
-                .isNull(Picture::getDeletedAt)
-                .one();
-        if (duplicate != null) {
-            completeIdempotency(idempotencyKey, duplicate.getId());
-            return duplicate;
+        try {
+            // Same-owner hash dedupe: return the existing record without rewriting its
+            // source type. This distinguishes "new" from "dedupe-hit" for AI saves.
+            Picture duplicate = pictureService.lambdaQuery()
+                    .eq(Picture::getOwnerUserId, actor.getId())
+                    .eq(Picture::getPicHash, contentHash)
+                    .isNull(Picture::getDeletedAt)
+                    .one();
+            if (duplicate != null) {
+                transactionTemplate.executeWithoutResult(status -> completeIdempotency(idempotencyKey, duplicate.getId()));
+                return duplicate;
+            }
+
+            PictureUploadRequest request = new PictureUploadRequest();
+            request.setPicName(name);
+            request.setSpaceId(spaceId);
+            request.setModerationScene(ModerationScene.GENERATED_IMAGE.name());
+            // Runs IMS moderation + COS upload OUTSIDE outer DB tx, then commits core.picture in short tx.
+            var outcome = pictureService.uploadPictureOutcome(file, request, actor);
+            PictureVO uploaded = outcome.picture();
+
+            // Short tx 2: finalize source_type, provenance, and mark idempotency SUCCEEDED.
+            return transactionTemplate.execute(status -> {
+                Picture picture = requirePicture(uploaded.getId());
+                if (outcome.created()) {
+                    boolean updated = pictureService.lambdaUpdate().eq(Picture::getId, picture.getId())
+                            .set(Picture::getSourceType, "AI_GENERATED")
+                            .set(Picture::getVisibility, "PRIVATE")
+                            .set(Picture::getReviewState, STATE_NOT_SUBMITTED).update();
+                    ThrowUtils.throwIf(!updated, ErrorCode.OPERATION_ERROR);
+                    insertProvenance(picture.getId(), true, effectiveProvenance);
+                }
+                completeIdempotency(idempotencyKey, picture.getId());
+                return pictureService.getById(picture.getId());
+            });
+        } catch (Throwable failure) {
+            releaseProcessingIdempotency(idempotencyKey);
+            throw failure;
         }
-
-        PictureUploadRequest request = new PictureUploadRequest();
-        request.setPicName(name);
-        request.setSpaceId(spaceId);
-        request.setModerationScene(ModerationScene.GENERATED_IMAGE.name());
-        var outcome = pictureService.uploadPictureOutcome(file, request, actor);
-        PictureVO uploaded = outcome.picture();
-
-        Picture picture = requirePicture(uploaded.getId());
-        if (outcome.created()) {
-            boolean updated = pictureService.lambdaUpdate().eq(Picture::getId, picture.getId())
-                    .set(Picture::getSourceType, "AI_GENERATED")
-                    .set(Picture::getVisibility, "PRIVATE")
-                    .set(Picture::getReviewState, STATE_NOT_SUBMITTED).update();
-            ThrowUtils.throwIf(!updated, ErrorCode.OPERATION_ERROR);
-            insertProvenance(picture.getId(), true, provenance == null ? new Provenance(null,null,null,null,null,null,null) : provenance);
-        }
-
-        completeIdempotency(idempotencyKey, picture.getId());
-        return pictureService.getById(picture.getId());
     }
 
     @Override
-    @Transactional
     public Picture createImported(MultipartFile file, String provider, String assetId, String name,
                                   Long spaceId, User actor, String idempotencyKey) throws Exception {
         requireWithinUploadLimit(file, "外部图片文件为空");
@@ -263,7 +462,9 @@ public class PictureLifecycleServiceImpl implements PictureLifecycleService {
                 "不支持的外部图片供应商");
         ThrowUtils.throwIf(!normalizedAssetId.matches("[1-9][0-9]{0,31}"), ErrorCode.PARAMS_ERROR,
                 "外部图片 assetId 不合法");
-        ThrowUtils.throwIf(name != null && name.length() > 255, ErrorCode.PARAMS_ERROR, "图片名称过长");
+        ThrowUtils.throwIf(name != null && name.length() > 128, ErrorCode.PARAMS_ERROR, "图片名称过长");
+        Provenance importProvenance = new Provenance(normalizedProvider, normalizedAssetId, null, null, null, null, null);
+        validateProvenanceAll(importProvenance);
 
         byte[] bytes = file.getBytes();
         String contentHash = sha256Bytes(bytes);
@@ -273,39 +474,46 @@ public class PictureLifecycleServiceImpl implements PictureLifecycleService {
         if (spaceId != null) {
             authorization.requireSpace(spaceId, actor, "EDIT");
         }
-        Long existingResourceId = beginIdempotency(
-                idempotencyKey, OPERATION_EXTERNAL_IMPORT, actor.getId(), requestHash);
+        Long existingResourceId = transactionTemplate.execute(status ->
+                beginIdempotency(idempotencyKey, OPERATION_EXTERNAL_IMPORT, actor.getId(), requestHash));
         if (existingResourceId != null) {
             return requirePicture(existingResourceId);
         }
 
-        Picture duplicate = pictureService.lambdaQuery()
-                .eq(Picture::getOwnerUserId, actor.getId())
-                .eq(Picture::getPicHash, contentHash)
-                .isNull(Picture::getDeletedAt)
-                .one();
-        if (duplicate != null) {
-            completeIdempotency(idempotencyKey, duplicate.getId());
-            return duplicate;
-        }
+        try {
+            Picture duplicate = pictureService.lambdaQuery()
+                    .eq(Picture::getOwnerUserId, actor.getId())
+                    .eq(Picture::getPicHash, contentHash)
+                    .isNull(Picture::getDeletedAt)
+                    .one();
+            if (duplicate != null) {
+                transactionTemplate.executeWithoutResult(status -> completeIdempotency(idempotencyKey, duplicate.getId()));
+                return duplicate;
+            }
 
-        PictureUploadRequest request = new PictureUploadRequest();
-        request.setPicName(name);
-        request.setSpaceId(spaceId);
-        request.setModerationScene(ModerationScene.CONTROLLED_IMPORT.name());
-        var outcome = pictureService.uploadPictureOutcome(file, request, actor);
-        Picture picture = requirePicture(outcome.picture().getId());
-        if (outcome.created()) {
-            boolean updated = pictureService.lambdaUpdate().eq(Picture::getId, picture.getId())
-                    .set(Picture::getSourceType, "URL_IMPORT")
-                    .set(Picture::getVisibility, "PRIVATE")
-                    .set(Picture::getReviewState, STATE_NOT_SUBMITTED).update();
-            ThrowUtils.throwIf(!updated, ErrorCode.OPERATION_ERROR);
-            insertProvenance(picture.getId(), false,
-                    new Provenance(normalizedProvider, normalizedAssetId, null, null, null, null, null));
+            PictureUploadRequest request = new PictureUploadRequest();
+            request.setPicName(name);
+            request.setSpaceId(spaceId);
+            request.setModerationScene(ModerationScene.CONTROLLED_IMPORT.name());
+            var outcome = pictureService.uploadPictureOutcome(file, request, actor);
+
+            return transactionTemplate.execute(status -> {
+                Picture picture = requirePicture(outcome.picture().getId());
+                if (outcome.created()) {
+                    boolean updated = pictureService.lambdaUpdate().eq(Picture::getId, picture.getId())
+                            .set(Picture::getSourceType, "URL_IMPORT")
+                            .set(Picture::getVisibility, "PRIVATE")
+                            .set(Picture::getReviewState, STATE_NOT_SUBMITTED).update();
+                    ThrowUtils.throwIf(!updated, ErrorCode.OPERATION_ERROR);
+                    insertProvenance(picture.getId(), false, importProvenance);
+                }
+                completeIdempotency(idempotencyKey, picture.getId());
+                return pictureService.getById(picture.getId());
+            });
+        } catch (Throwable failure) {
+            releaseProcessingIdempotency(idempotencyKey);
+            throw failure;
         }
-        completeIdempotency(idempotencyKey, picture.getId());
-        return pictureService.getById(picture.getId());
     }
 
     private void requireWithinUploadLimit(MultipartFile file, String emptyMessage) {
@@ -394,17 +602,25 @@ public class PictureLifecycleServiceImpl implements PictureLifecycleService {
      */
     private Long readIdempotency(String key, String operation, Long actorId, String requestHash) {
         List<Map<String, Object>> rows = jdbcTemplate.queryForList("""
-                SELECT operation, actor_user_id, request_hash, resource_id, status
+                SELECT operation, actor_user_id, request_hash, resource_id, status, expires_at
                 FROM core.internal_idempotency WHERE idempotency_key = ?
                 """, key);
         if (rows.isEmpty()) {
             return null;
         }
         Map<String, Object> row = rows.get(0);
+        String status = (String) row.get("status");
+        Object expiresRaw = row.get("expires_at");
+        if (!"PROCESSING".equals(status) && isExpired(expiresRaw)) {
+            jdbcTemplate.update("""
+                    DELETE FROM core.internal_idempotency
+                    WHERE idempotency_key = ? AND status <> 'PROCESSING' AND expires_at <= now()
+                    """, key);
+            return null;
+        }
         String storedOperation = (String) row.get("operation");
         Object storedActor = row.get("actor_user_id");
         String storedHash = (String) row.get("request_hash");
-        String status = (String) row.get("status");
 
         boolean sameOperation = operation.equals(storedOperation);
         boolean sameActor = storedActor != null && storedActor.toString().equals(String.valueOf(actorId));
@@ -418,6 +634,36 @@ public class PictureLifecycleServiceImpl implements PictureLifecycleService {
         }
         // PROCESSING: a concurrent identical request is still in flight.
         throw new BusinessException(ErrorCode.CONFLICT_ERROR, "请求正在处理中，请稍后重试");
+    }
+
+    private boolean isExpired(Object expiresRaw) {
+        if (expiresRaw instanceof Timestamp ts) {
+            return ts.toInstant().isBefore(Instant.now());
+        }
+        if (expiresRaw instanceof OffsetDateTime odt) {
+            return odt.toInstant().isBefore(Instant.now());
+        }
+        return false;
+    }
+
+    private void releaseProcessingIdempotency(String key) {
+        try {
+            transactionTemplate.executeWithoutResult(status -> jdbcTemplate.update("""
+                    DELETE FROM core.internal_idempotency
+                    WHERE idempotency_key = ? AND status = 'PROCESSING'
+                    """, key));
+        } catch (RuntimeException ignored) {
+            // Best-effort cleanup when outer failure already rolled back.
+        }
+    }
+
+    @Scheduled(fixedDelayString = "${app.idempotency-cleanup.interval-ms:3600000}",
+            initialDelayString = "${app.idempotency-cleanup.initial-delay-ms:600000}")
+    public void purgeExpiredIdempotency() {
+        jdbcTemplate.update("""
+                DELETE FROM core.internal_idempotency
+                WHERE expires_at <= now() AND status <> 'PROCESSING'
+                """);
     }
 
     private void completeIdempotency(String key, Long resourceId) {
@@ -464,13 +710,7 @@ public class PictureLifecycleServiceImpl implements PictureLifecycleService {
     }
 
     private void insertProvenance(Long pictureId, boolean aiGenerated, Provenance provenance) {
-        validateProvenance(provenance.provider(), 64, "provider");
-        validateProvenance(provenance.providerAssetId(), 256, "providerAssetId");
-        validateProvenance(provenance.model(), 128, "model");
-        validateProvenance(provenance.providerRequestId(), 128, "providerRequestId");
-        if (provenance.promptSha256() != null && !provenance.promptSha256().matches("[0-9a-f]{64}")) {
-            throw new BusinessException(ErrorCode.PARAMS_ERROR, "promptSha256 不合法");
-        }
+        validateProvenanceAll(provenance);
         jdbcTemplate.update("""
                 INSERT INTO core.picture_provenance
                     (picture_id, provider, provider_asset_id, model, provider_request_id,
@@ -479,6 +719,16 @@ public class PictureLifecycleServiceImpl implements PictureLifecycleService {
                 """, pictureId, provenance.provider(), provenance.providerAssetId(), provenance.model(),
                 provenance.providerRequestId(), provenance.conversationId(), provenance.turnId(),
                 provenance.promptSha256(), aiGenerated);
+    }
+
+    private void validateProvenanceAll(Provenance provenance) {
+        validateProvenance(provenance.provider(), 64, "provider");
+        validateProvenance(provenance.providerAssetId(), 256, "providerAssetId");
+        validateProvenance(provenance.model(), 128, "model");
+        validateProvenance(provenance.providerRequestId(), 128, "providerRequestId");
+        if (provenance.promptSha256() != null && !provenance.promptSha256().matches("[0-9a-f]{64}")) {
+            throw new BusinessException(ErrorCode.PARAMS_ERROR, "promptSha256 不合法");
+        }
     }
 
     private void validateProvenance(String value, int maxLength, String field) {

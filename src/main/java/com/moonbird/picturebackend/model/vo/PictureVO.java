@@ -18,6 +18,7 @@ public class PictureVO implements Serializable {
     private String visibility;
     @com.fasterxml.jackson.annotation.JsonProperty("reviewStatus")
     private String reviewState;
+    private String moderationState;
 
     /**
      * id

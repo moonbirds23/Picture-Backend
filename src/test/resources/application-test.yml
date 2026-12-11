@@ -17,3 +17,17 @@ management:
       enabled: false
     redis:
       enabled: false
+    rabbit:
+      enabled: false
+  otlp:
+    tracing:
+      export:
+        enabled: false
+
+app:
+  mq:
+    enabled: false
+  cache:
+    mode: multi-level
+    pubsub-enabled: false
+    identity-l1-ttl-seconds: 0

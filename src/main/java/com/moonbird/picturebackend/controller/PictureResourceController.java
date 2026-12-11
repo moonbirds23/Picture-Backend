@@ -27,6 +27,10 @@ public class PictureResourceController {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transactions;
     private final CosManager cos;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.moonbird.picturebackend.mq.PictureOutboxService outbox;
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    private com.moonbird.picturebackend.cache.PublicPictureCacheManager publicCache;
     public record Edit(String name, String introduction, String category, List<String> tags) {}
 
     /** WHERE fragment plus its bind arguments, built per recall scope. */
@@ -169,7 +173,11 @@ public class PictureResourceController {
         Scope recall = galleryScope(favoritedOnly, actor.getId());
         String where = recall.where();
         List<Object> args = new ArrayList<>(recall.args());
-        if (keyword!=null && !keyword.isBlank()) { where+=" AND (p.name ILIKE ? OR p.introduction ILIKE ?)"; args.add("%"+keyword+"%");args.add("%"+keyword+"%"); }
+        if (keyword!=null && !keyword.isBlank()) {
+            String escaped = keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+            where+=" AND (p.name ILIKE ? ESCAPE '\\' OR p.introduction ILIKE ? ESCAPE '\\')";
+            args.add("%"+escaped+"%");args.add("%"+escaped+"%");
+        }
         if (category!=null && !category.isBlank()) { where+=" AND p.category=?";args.add(category); }
         if (sourceType!=null && !sourceType.isBlank()) { where+=" AND p.source_type=?";args.add(sourceType); }
         if (tags!=null && !tags.isEmpty()) { where+=" AND p.tags @> ?::jsonb";args.add(cn.hutool.json.JSONUtil.toJsonStr(tags)); }
@@ -177,18 +185,11 @@ public class PictureResourceController {
         args.add(pageSize); args.add((long)(page-1)*pageSize);
         var ids = jdbc.queryForList("SELECT p.id FROM core.picture p WHERE "+where+" ORDER BY p.created_at DESC,p.id DESC LIMIT ? OFFSET ?",Long.class,args.toArray());
         Set<Long> favorited = favoritedPictureIds(actor.getId(), ids);
-        // Scope only narrows the candidate set: the final per-row gate stays requirePicture, and a
-        // row that loses authorization in between is dropped rather than disclosed or surfaced.
-        var records = new ArrayList<PictureResourceVO>(ids.size());
-        for (Long id : ids) {
-            Picture picture;
-            try {
-                picture = authorization.requirePicture(id, actor, "VIEW");
-            } catch (BusinessException denied) {
-                if (denied.getCode() != ErrorCode.NOT_FOUND_ERROR.getCode()) throw denied;
-                continue;
-            }
-            records.add(PictureResourceVO.of(picture, actor.getId(), favorited.contains(id), null));
+        // Batched authorization eliminates N+1 queries while preserving identical per-row gating.
+        List<Picture> authorizedPictures = authorization.filterAuthorizedPictures(ids, actor, "VIEW");
+        var records = new ArrayList<PictureResourceVO>(authorizedPictures.size());
+        for (Picture picture : authorizedPictures) {
+            records.add(PictureResourceVO.of(picture, actor.getId(), favorited.contains(picture.getId()), null));
         }
         return ResultUtils.success(Map.of("records",records,"page",page,"pageSize",pageSize,"total",total));
     }
@@ -196,7 +197,7 @@ public class PictureResourceController {
     @PatchMapping("/{pictureId}")
     public BaseResponse<?> edit(@PathVariable Long pictureId,@RequestBody Edit input) {
         User actor=identity.requireCurrent();
-        ThrowUtils.throwIf(input.name()!=null && (input.name().isBlank() || input.name().length()>255),ErrorCode.PARAMS_ERROR);
+        ThrowUtils.throwIf(input.name()!=null && (input.name().isBlank() || input.name().length()>128),ErrorCode.PARAMS_ERROR);
         transactions.executeWithoutResult(tx -> {
             jdbc.queryForList("SELECT id FROM core.picture WHERE id=? FOR UPDATE",pictureId);
             Picture p=authorization.requirePicture(pictureId,actor,"EDIT");
@@ -213,6 +214,16 @@ public class PictureResourceController {
                 update.setReviewState("PENDING"); update.setReviewStatus(0);
             }
             ThrowUtils.throwIf(!pictures.updateById(update),ErrorCode.OPERATION_ERROR);
+            if (outbox != null) {
+                Picture updated = pictures.getById(pictureId);
+                outbox.recordEvent(com.moonbird.picturebackend.mq.PictureEventConstants.ROUTING_UPDATED, updated, List.of());
+            }
+            if (publicCache != null) {
+                publicCache.evictPictureDetailAfterCommit(pictureId);
+                if ("PUBLIC".equals(p.getVisibility())) {
+                    publicCache.evictPublicGalleryAfterCommit();
+                }
+            }
         });
         return ResultUtils.success(view(pictureId, actor));
     }

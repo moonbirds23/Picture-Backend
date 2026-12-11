@@ -182,25 +182,18 @@ public class SpaceServiceImpl extends ServiceImpl<SpaceMapper, Space>
         validSpace(space, false);
         space.setUserId(userId);
         // 3. 校验数据：大小、空间以及用户
-        // 4. 防止用户多开空间：设置锁
-        // 多开场景：同一个用户连续多次请求，不同线程中同时进行对这段代码的判断，同时判断exist存在，那么就会创建多个空间
-        String lock = (userId + ":" + space.getSpaceType()).intern();
-        synchronized (lock) {
+        // 4. 跨实例防重复创建：以 PostgreSQL 部分唯一索引 uk_space_owner_type_active 为权威约束，
+        // 避免 JVM 本地 synchronized(String.intern()) 锁在多实例部署下失效并漏出 HTTP 503。
+        try {
             Long newSpaceId = transactionTemplate.execute(status -> {
-                // 查询是否存在
                 boolean exists = this.lambdaQuery()
-                        // 同时查询是否拥有多个私有空间或者团体空间
-                        // 用户在创建该空间时，1.查询用户在数据库中是否存在该userId的空间 2.查询新创建的空间类型与已存在空间类型相同
-                        // 如果满足上述条件 则说明用户同种空间类型创建了两个，则此次创建失败
                         .eq(Space::getOwnerUserId, userId)
                         .eq(Space::getSpaceKind, space.getSpaceKind())
                         .exists();
-                ThrowUtils.throwIf(exists, ErrorCode.OPERATION_ERROR, "每个用户仅能有一个私有空间");
-                // 写入数据库
+                ThrowUtils.throwIf(exists, ErrorCode.CONFLICT_ERROR, "每个用户每类空间仅能创建一个");
                 boolean result = this.save(space);
                 ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR);
                 if (SpaceTypeEnum.TEAM.getValue() == space.getSpaceType()) {
-                    // 创建空间时如果该空间是团队空间，则关联新增团队成员记录
                     SpaceUser spaceUser = new SpaceUser();
                     spaceUser.setSpaceId(space.getId());
                     spaceUser.setUserId(userId);
@@ -208,11 +201,11 @@ public class SpaceServiceImpl extends ServiceImpl<SpaceMapper, Space>
                     result = spaceUserService.save(spaceUser);
                     ThrowUtils.throwIf(!result, ErrorCode.OPERATION_ERROR, "创建团队成员记录失败");
                 }
-                // 返回新写入的数据 id
                 return space.getId();
             });
-            // 返回结果是包装类，可以做一些处理
             return Optional.ofNullable(newSpaceId).orElse(-1L);
+        } catch (org.springframework.dao.DataIntegrityViolationException duplicate) {
+            throw new BusinessException(ErrorCode.CONFLICT_ERROR, "每个用户每类空间仅能创建一个");
         }
     }
 

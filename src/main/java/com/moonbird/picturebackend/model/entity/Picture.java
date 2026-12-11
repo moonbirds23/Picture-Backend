@@ -58,7 +58,7 @@ public class Picture implements java.io.Serializable {
     @TableField(exist=false) private Date reviewTime;
     public String getUrl() { return id==null ? null : "/api/v1/pictures/"+id+"/content"; }
     public void setUrl(String value) { /* URLs are derived; only object keys are persisted. */ }
-    public String getThumbnailUrl() { return getUrl(); }
+    public String getThumbnailUrl() { return id==null ? null : "/api/v1/pictures/"+id+"/thumbnail"; }
     public void setThumbnailUrl(String value) { }
     public Integer getReviewStatus() { return reviewState==null ? null : ("APPROVED".equals(reviewState) ? 1 : "REJECTED".equals(reviewState) ? 2 : 0); }
     public void setReviewStatus(Integer value) { reviewState=value==null ? null : value==1 ? "APPROVED" : value==2 ? "REJECTED" : "PENDING"; }
